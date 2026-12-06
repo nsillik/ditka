@@ -1639,6 +1639,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "clap",
+ "data-url",
  "gpui-kit",
  "gpui-rich",
  "markdown",

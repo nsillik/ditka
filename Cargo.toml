@@ -9,9 +9,10 @@ rust-version = "1.100"
 [features]
 default = ["desktop"]
 ui-tests = ["desktop", "gpui-kit/test-support"]
-desktop = ["dep:gpui-kit", "dep:gpui-rich", "dep:syntect", "dep:notify", "dep:async-channel", "dep:url", "dep:mermaid-rs-renderer"]
+desktop = ["dep:data-url", "dep:gpui-kit", "dep:gpui-rich", "dep:syntect", "dep:notify", "dep:async-channel", "dep:url", "dep:mermaid-rs-renderer"]
 
 [dependencies]
+data-url = { version = "=0.3.2", optional = true }
 async-channel = { version = "2.5", optional = true }
 url = { version = "2.5", optional = true }
 anyhow = "1"

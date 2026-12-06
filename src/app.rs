@@ -161,6 +161,7 @@ pub struct Ditka {
     doc: Document,
     reader: Entity<TextViewState>,
     mermaid: crate::mermaid::Mermaid,
+    images: crate::images::Images,
     editor: Option<Entity<RichDocumentView>>,
     prompt: Entity<InputState>,
     focus: FocusHandle,
@@ -350,6 +351,7 @@ impl Ditka {
             doc,
             reader,
             mermaid: crate::mermaid::Mermaid::new(cx.entity_id()),
+            images: crate::images::Images::default(),
             editor: None,
             prompt,
             focus,
@@ -1674,6 +1676,7 @@ impl Render for Ditka {
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
         let image_directory = directory.clone();
+        let images = self.images.clone();
         let link_base = url::Url::from_directory_path(directory).ok();
         let root = div()
             .size_full()
@@ -1776,13 +1779,7 @@ impl Render for Ditka {
                         .child(TextView::new(&self.reader).scrollable(true).style(p.markdown(self.font_size)).size_full()
                             .shared_code_block_highlighter(crate::syntax::highlighter(self.dark))
                             .markdown_extensions(self.mermaid.extensions.clone())
-                            .image_source(move |uri| {
-                                match url::Url::parse(uri.as_ref()) {
-                                    Ok(url) if url.scheme() == "file" => url.to_file_path().map(ImageSource::from).unwrap_or_else(|_| uri.clone().into()),
-                                    Ok(_) => uri.clone().into(),
-                                    Err(_) => image_directory.join(uri.as_ref()).into(),
-                                }
-                            })
+                            .image_source(move |uri| images.resolve(&image_directory, uri))
                             .link(move |link, _| {
                                 if url::Url::parse(&link.url).is_err()
                                     && let Some(url) = link_base.as_ref().and_then(|base| base.join(&link.url).ok()) {
@@ -2457,6 +2454,68 @@ mod tests {
                 window.render_frame(cx);
             });
         }
+    }
+
+    #[gpui_kit::test]
+    fn local_and_embedded_images_render_and_keep_their_markdown_in_source(cx: &mut TestAppContext) {
+        use gpui_kit::{ImageSource, ImgResourceLoader, Resource};
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("images");
+        std::fs::create_dir(&assets).unwrap();
+        let png_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+        let png = assets.join("a picture.png");
+        std::fs::write(
+            &png,
+            data_url::DataUrl::process(png_url)
+                .unwrap()
+                .decode_to_vec()
+                .unwrap()
+                .0,
+        )
+        .unwrap();
+        let svg = assets.join("diagram.svg");
+        std::fs::write(&svg, r##"<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="240"><rect width="1200" height="240" fill="#526b46"/></svg>"##).unwrap();
+        let path = dir.path().join("README.md");
+        let markdown = format!(
+            "# Images\n\n![PNG](images/a%20picture.png)\n\n![SVG](images/diagram.svg)\n\n![Embedded]({png_url})\n"
+        );
+        std::fs::write(&path, &markdown).unwrap();
+        let (view, mut cx) = setup(cx, false);
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.doc = Document::open(&path).unwrap();
+                app.refresh_document(window, cx);
+            })
+        });
+        settle_frames(&mut cx);
+        cx.update(|window, cx| {
+            for path in [&png, &svg] {
+                let resource = Resource::Path(std::fs::canonicalize(path).unwrap().into());
+                assert!(
+                    ImageSource::Resource(resource.clone()).is_asset_cached(cx),
+                    "reader requested {path:?}"
+                );
+                let result = window
+                    .get_asset::<ImgResourceLoader>(&resource, cx)
+                    .expect("image finished loading");
+                assert!(result.is_ok(), "image decoded: {result:?}");
+            }
+            let embedded = view.read(cx).images.resolve(dir.path(), &png_url.into());
+            assert!(
+                embedded.is_asset_cached(cx),
+                "embedded image decoded locally"
+            );
+        });
+        cx.simulate_keystrokes("m escape i");
+        settle_frames(&mut cx);
+        cx.update(|_, cx| {
+            assert_eq!(
+                source::text(view.read(cx).editor.as_ref().unwrap().read(cx)),
+                markdown
+            )
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| assert_eq!(view.read(cx).doc.text, markdown));
     }
 
     #[gpui_kit::test]
