@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Ditka contributors
 
+use crate::source::{self, RichDocumentEvent, RichDocumentView, RichEditor};
 use crate::theme::Palette;
+use ::gpui_rich::model::source::SourceBuffer;
 use ditka::comments::{Anchor, Comment as Annotation, Comments};
 use ditka::position::SourceMap;
 use ditka::{
@@ -12,10 +14,7 @@ use ditka::{
 use gpui_kit::{
     base::{
         ElementExt, TestSupportExt,
-        input::{
-            self, Editor, EditorState, Input, InputEvent, InputState, Position, RopeExt, Textarea,
-            TextareaState,
-        },
+        input::{self, Input, InputEvent, InputState, Textarea, TextareaState},
         text::{RangeHighlight, RenderedText, TextView, TextViewState},
     },
     prelude::FluentBuilder,
@@ -62,6 +61,7 @@ gpui_kit::actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
+    source::bind_keys(cx);
     let read = Some("DitkaRead");
     cx.bind_keys([
         KeyBinding::new("m", CommentMode, read),
@@ -161,7 +161,7 @@ pub struct Ditka {
     doc: Document,
     reader: Entity<TextViewState>,
     mermaid: crate::mermaid::Mermaid,
-    editor: Option<Entity<EditorState>>,
+    editor: Option<Entity<RichDocumentView>>,
     prompt: Entity<InputState>,
     focus: FocusHandle,
     mode: Mode,
@@ -187,6 +187,7 @@ pub struct Ditka {
     source_map: Option<SourceMap>,
     edit_origin: Option<EditOrigin>,
     editor_aligned: bool,
+    editor_style: Option<(bool, u32)>,
     pending_reader_anchor: Option<(usize, Option<ListOffset>)>,
     transition: u64,
     comments: Comments,
@@ -381,6 +382,7 @@ impl Ditka {
             source_map: None,
             edit_origin: None,
             editor_aligned: false,
+            editor_style: None,
             pending_reader_anchor: None,
             transition: 0,
             comments,
@@ -399,10 +401,16 @@ impl Ditka {
             if let Some(line) = cli.line {
                 this.transition += 1;
                 this.editor.as_ref().unwrap().update(cx, |editor, cx| {
-                    editor.set_cursor_position(Position::new(line - 1, 0), window, cx)
+                    let offset = editor
+                        .source_buffer()
+                        .unwrap()
+                        .lines()
+                        .get(line as usize - 1)
+                        .map_or(source::text(editor).len(), |r| r.start);
+                    editor.select_source(offset, offset, cx);
                 });
                 let transition = this.transition;
-                let offset = this.editor.as_ref().unwrap().read(cx).cursor();
+                let offset = source::cursor(this.editor.as_ref().unwrap().read(cx));
                 cx.on_next_frame(window, move |this, window, cx| {
                     this.align_editor(offset, transition, 3, window, cx)
                 });
@@ -487,19 +495,19 @@ impl Ditka {
 
     fn sync_editor(&mut self, cx: &App) {
         if let Some(editor) = &self.editor {
-            self.doc.text = editor.read(cx).value().to_string();
+            self.doc.text = source::text(editor.read(cx)).to_string();
         }
         self.modified = self.doc.dirty();
     }
 
-    fn refresh_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn refresh_document(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.comment_selection = None;
         self.mermaid.retain_source(&self.doc.text, cx);
         self.reader
             .update(cx, |state, cx| state.set_text(&self.doc.text, cx));
         if let Some(editor) = &self.editor {
             editor.update(cx, |state, cx| {
-                state.set_value(self.doc.text.clone(), window, cx)
+                state.set_source_buffer(SourceBuffer::new(self.doc.text.clone()), cx)
             });
         }
         self.modified = false;
@@ -528,22 +536,17 @@ impl Ditka {
         self.pending_reader_anchor = None;
         self.transition += 1;
         if self.editor.is_none() {
-            let editor = cx.new(|cx| {
-                EditorState::new(window, cx)
-                    .default_value(self.doc.text.clone())
-                    .line_number(false)
-                    .soft_wrap(true)
-                    .folding(false)
-                    .auto_close(false)
-                    .smart_indent(false)
-                    .cursor_surrounding_lines(Some(0))
-            });
+            let editor =
+                cx.new(|cx| source::new(self.doc.text.clone(), self.font_size, self.dark, cx));
+            self.editor_style = Some((self.dark, self.font_size.to_bits()));
             self._subscriptions.push(cx.subscribe(
                 &editor,
-                |this, editor, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        this.modified = this.doc.differs_from_saved(&editor.read(cx).value());
+                |this, editor, event: &RichDocumentEvent, cx| {
+                    if matches!(event, RichDocumentEvent::SourceEdited { .. }) {
+                        this.modified = this.doc.differs_from_saved(source::text(editor.read(cx)));
                         this.notice = None;
+                        cx.notify();
+                    } else if matches!(event, RichDocumentEvent::SelectionChanged { .. }) {
                         cx.notify();
                     }
                 },
@@ -554,7 +557,8 @@ impl Ditka {
         self.highlight(false, cx);
         self.editor_aligned = false;
         self.editor.as_ref().unwrap().update(cx, |editor, cx| {
-            editor.set_cursor_position(editor.text().offset_to_position(offset), window, cx);
+            editor.select_source(offset, offset, cx);
+            editor.focus_handle(cx).focus(window, cx);
         });
         let transition = self.transition;
         cx.on_next_frame(window, move |this, window, cx| {
@@ -636,18 +640,8 @@ impl Ditka {
             return;
         }
         let editor = self.editor.as_ref().unwrap();
-        if let Some(height) = editor.read(cx).line_height() {
+        if editor.update(cx, |editor, cx| source::align(editor, cx)) {
             self.editor_aligned = true;
-            editor.update(cx, |editor, cx| {
-                let point = editor
-                    .text()
-                    .offset_to_point(offset.min(editor.text().len()));
-                let row = editor
-                    .display_map()
-                    .buffer_pos_to_display_pos(input::BufferPoint::new(point.row, point.column))
-                    .row;
-                editor.set_scroll_y_f64(-(row as f64 * f64::from(f32::from(height))), cx);
-            });
         } else if attempts > 0 {
             cx.on_next_frame(window, move |this, window, cx| {
                 this.align_editor(offset, transition, attempts - 1, window, cx)
@@ -658,19 +652,11 @@ impl Ditka {
 
     fn editor_source_offset(&self, cx: &App) -> usize {
         let editor = self.editor.as_ref().unwrap().read(cx);
-        if !self.editor_aligned {
-            return editor.cursor();
+        if self.editor_aligned {
+            source::top_offset(editor)
+        } else {
+            source::cursor(editor)
         }
-        let Some(height) = editor.line_height() else {
-            return editor.cursor();
-        };
-        let row = (-editor.scroll_y_f64() / f64::from(f32::from(height)))
-            .max(0.)
-            .floor() as usize;
-        let point = editor
-            .display_map()
-            .display_pos_to_buffer_pos(input::DisplayPoint::new(row, 0));
-        (editor.text().line_start_offset(point.line) + point.col).min(editor.text().len())
     }
 
     fn apply_reader_anchor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1631,6 +1617,15 @@ impl Ditka {
     }
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.mode == Mode::Edit && key.modifiers.control && key.key == "k" {
+            self.editor
+                .as_ref()
+                .unwrap()
+                .update(cx, |view, cx| source::kill_line(view, cx));
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if key.key == "escape" || (key.modifiers.control && (key.key == "[" || key.key == "g")) {
             self.read(&Read, window, cx);
             cx.stop_propagation();
@@ -1641,6 +1636,15 @@ impl Ditka {
 
 impl Render for Ditka {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let style = (self.dark, self.font_size.to_bits());
+        if self.editor_style != Some(style) {
+            if let Some(editor) = &self.editor {
+                editor.update(cx, |view, cx| {
+                    source::configure(view, self.font_size, self.dark, cx)
+                });
+                self.editor_style = Some(style);
+            }
+        }
         let p = Palette::new(self.dark);
         let editing = self.mode == Mode::Edit;
         let commenting = self.mode == Mode::Comment;
@@ -1759,8 +1763,8 @@ impl Render for Ditka {
         ).child(
             div().flex_1().min_h_0().w_full().flex().justify_center().gap(px(24.)).px(px(32.)).pt(px(28.)).pb(px(18.))
                 .child(if editing {
-                    div().size_full().max_w(px(680.)).font_family("Menlo").font_weight(FontWeight::NORMAL).text_size(px(self.font_size)).line_height(relative(1.6))
-                        .child(Editor::new(self.editor.as_ref().unwrap())).into_any_element()
+                    div().size_full().max_w(px(680.))
+                        .child(gpui_kit::base::FocusableExt::focus_ring(RichEditor::new(self.editor.as_ref().unwrap()), false)).into_any_element()
                 } else {
                     div().h_full().flex_1().min_w_0().max_w(px(680.)).font_family("Charter").font_weight(FontWeight::NORMAL).text_size(px(self.font_size)).line_height(relative(1.6))
                         .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, window, cx| {
@@ -1770,6 +1774,7 @@ impl Render for Ditka {
                             }
                         }))
                         .child(TextView::new(&self.reader).scrollable(true).style(p.markdown(self.font_size)).size_full()
+                            .shared_code_block_highlighter(crate::syntax::highlighter(self.dark))
                             .markdown_extensions(self.mermaid.extensions.clone())
                             .image_source(move |uri| {
                                 match url::Url::parse(uri.as_ref()) {
@@ -1810,7 +1815,7 @@ impl Render for Ditka {
                             .child(match self.appearance { Appearance::Light => "Light", Appearance::Dark => "Dark", Appearance::System => "System" })
                             .on_click(cx.listener(|this, _, window, cx| this.cycle_appearance(window, cx))))
                         .child(status)
-                        .when(editing, |d| { let pos = self.editor.as_ref().unwrap().read(cx).cursor_position(); d.child(format!("{}:{}", pos.line + 1, pos.character + 1)) })
+                        .when(editing, |d| { let (line, column) = source::cursor_position(self.editor.as_ref().unwrap().read(cx)); d.child(format!("{}:{}", line + 1, column + 1)) })
                         .when(!editing && !self.query.is_empty(), |d| d.child(format!("/{}  ·  {} matches", self.query, self.matches.len())))
                         .into_any_element()
                 })
@@ -1823,7 +1828,8 @@ impl Render for Ditka {
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
-    use super::{Ditka, Mode, bind_keys};
+    use super::{Ditka, Mode, SourceBuffer, bind_keys, source};
+    use ::gpui_rich::gpui::view as rich_view;
     use clap::Parser;
     use ditka::{cli::Cli, document::Document};
     use gpui_kit::{AppContext, TestAppContext, VisualTestContext, WindowOptions};
@@ -1842,12 +1848,15 @@ mod tests {
             bind_keys(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| {
-                    Ditka::new(
+                    let mut app = Ditka::new(
                         Document::scratch("# Hello\n\nA quiet world.\n".into(), "Test".into()),
                         cli,
                         window,
                         cx,
-                    )
+                    );
+                    // Test appearance changes must never write the user's preferences.
+                    app.preferences_path = None;
+                    app
                 })
             })
             .unwrap()
@@ -1958,8 +1967,9 @@ mod tests {
                     .as_ref()
                     .unwrap()
                     .read(cx)
-                    .value()
-                    .as_str(),
+                    .source_buffer()
+                    .unwrap()
+                    .text(),
                 "hi"
             );
         });
@@ -2473,18 +2483,18 @@ mod tests {
                     .as_ref()
                     .unwrap()
                     .read(cx)
-                    .value()
-                    .as_str(),
+                    .source_buffer()
+                    .unwrap()
+                    .text(),
                 source
             );
         });
         let edited = source.replace("B[Edit]", "B[Comment]");
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             view.update(cx, |app, cx| {
-                app.editor
-                    .as_ref()
-                    .unwrap()
-                    .update(cx, |state, cx| state.set_value(edited.clone(), window, cx));
+                app.editor.as_ref().unwrap().update(cx, |state, cx| {
+                    state.set_source_buffer(SourceBuffer::new(edited.clone()), cx)
+                });
             })
         });
         cx.simulate_keystrokes("escape");
@@ -2574,16 +2584,20 @@ mod tests {
             let app = view.read(cx);
             let editor = app.editor.as_ref().unwrap().read(cx);
             assert_eq!(
-                editor.cursor_position().line,
+                source::cursor_position(editor).0,
                 80,
                 "section 20 starts on source line 81"
             );
+            let caret = editor.query(rich_view::CaretBounds).unwrap();
+            let viewport = editor.query(rich_view::ViewportBounds).unwrap();
+            let block = editor.document().blocks()[80].id();
+            let bounds = editor.query(rich_view::BlockBounds(block)).unwrap();
             assert!(
-                (f32::from(editor.line_height().unwrap()) - 30.4).abs() < 0.6,
-                "line height: {:?}",
-                editor.line_height()
+                (f32::from(bounds.size.height) - 19. * 1.22 * 1.35).abs() < 1.,
+                "heading bounds: {bounds:?}"
             );
-            assert!((f32::from(editor.input_bounds().size.width) - 680.).abs() < 1.);
+            assert!(f32::from(caret.size.height) > 0.);
+            assert!((f32::from(viewport.size.width) - 680.).abs() < 1.);
             assert!(
                 app.editor_source_offset(cx)
                     .abs_diff(app.doc.text.find("## Section 20\n").unwrap())
@@ -2594,11 +2608,34 @@ mod tests {
         cx.update(|_, cx| {
             let editor = view.read(cx).editor.as_ref().unwrap().clone();
             editor.update(cx, |editor, cx| {
-                let height = f32::from(editor.line_height().unwrap());
-                editor.set_scroll_y_f64(-120. * height as f64, cx);
+                // Each section has one heading row and three body rows.
+                let section_height = 19. * 1.22 * 1.35 + 3. * 19. * 1.6;
+                let scroll = editor.query(rich_view::ViewState).scroll_y;
+                editor.dispatch_command(
+                    ::gpui_rich::model::command::RichCommand::ScrollBy {
+                        delta_x: 0.,
+                        delta_y: scroll - 30. * section_height,
+                    },
+                    cx,
+                );
             });
         });
         settle_frames(&mut cx);
+        let scrolled_line = cx.update(|_, cx| {
+            let ed = view.read(cx).editor.as_ref().unwrap().read(cx);
+            assert_eq!(
+                source::cursor_position(ed).0,
+                80,
+                "scrolling must not move the caret"
+            );
+            ed.source_buffer()
+                .unwrap()
+                .line_position(source::top_offset(ed))
+                .unwrap()
+                .0
+        });
+        assert!(scrolled_line > 80);
+        let expected_block = scrolled_line.div_ceil(2);
         cx.simulate_keystrokes("escape");
         settle_frames(&mut cx);
         cx.update(|_, cx| {
@@ -2609,7 +2646,7 @@ mod tests {
                     .list_state()
                     .logical_scroll_top()
                     .item_ix,
-                60
+                expected_block
             )
         });
         cx.simulate_keystrokes("i");
@@ -2621,11 +2658,130 @@ mod tests {
                     .as_ref()
                     .unwrap()
                     .read(cx)
-                    .cursor_position()
-                    .line,
-                120
+                    .source_buffer()
+                    .unwrap()
+                    .line_position(source::cursor(
+                        view.read(cx).editor.as_ref().unwrap().read(cx)
+                    ))
+                    .unwrap()
+                    .0,
+                expected_block * 2
             )
         });
+    }
+
+    #[gpui_kit::test]
+    fn styled_source_updates_while_typing_and_preserves_paste_selection_and_history(
+        cx: &mut TestAppContext,
+    ) {
+        use ::gpui_rich::model::{source::SourceEdit, style::StyleId};
+        let original = "Héllo 世界\r\n\r\n**bold** and `code`\r\n";
+        let (view, mut cx) = setup(cx, false);
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.doc = Document::scratch(original.into(), "Styled source".into());
+                app.refresh_document(window, cx);
+            })
+        });
+        cx.simulate_keystrokes("i");
+        settle_frames(&mut cx);
+        cx.update(|_, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("# ".into())));
+        cx.simulate_keystrokes("cmd-v");
+        settle_frames(&mut cx);
+        cx.update(|_, cx| {
+            let editor = view.read(cx).editor.as_ref().unwrap().read(cx);
+            assert_eq!(source::text(editor), format!("# {original}"));
+            assert_eq!(
+                editor.document().blocks()[0].style().named_style,
+                Some(StyleId(101))
+            );
+            assert_eq!(source::cursor(editor), 2);
+        });
+        cx.simulate_keystrokes("cmd-z");
+        settle_frames(&mut cx);
+        cx.update(|_, cx| {
+            let editor = view.read(cx).editor.as_ref().unwrap().read(cx);
+            assert_eq!(source::text(editor), original);
+            assert_eq!(
+                editor.document().blocks()[0].style().named_style,
+                Some(StyleId::NORMAL)
+            );
+        });
+        cx.simulate_keystrokes("cmd-shift-z");
+        let selection = 2..2 + "Héllo 世界".len();
+        cx.update(|_, cx| {
+            view.read(cx)
+                .editor
+                .as_ref()
+                .unwrap()
+                .clone()
+                .update(cx, |editor, cx| {
+                    editor.select_source(selection.end, selection.start, cx);
+                });
+        });
+        cx.simulate_keystrokes("cmd-c cmd-shift-t cmd-+");
+        settle_frames(&mut cx);
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                "Héllo 世界"
+            );
+            let editor = view.read(cx).editor.as_ref().unwrap().read(cx);
+            assert_eq!(editor.source_selection(), Some(selection.clone()));
+            assert_eq!(
+                source::cursor(editor),
+                selection.start,
+                "selection direction survives restyling"
+            );
+            assert_eq!(source::text(editor), format!("# {original}"));
+        });
+        // Unicode replacement is one undoable source transaction; CRLF stays untouched.
+        cx.update(|_, cx| {
+            view.read(cx)
+                .editor
+                .as_ref()
+                .unwrap()
+                .clone()
+                .update(cx, |editor, cx| {
+                    let revision = editor.source_buffer().unwrap().revision();
+                    editor
+                        .apply_source_edits(
+                            revision,
+                            vec![SourceEdit {
+                                range: selection,
+                                text: "👋 café".into(),
+                            }],
+                            cx,
+                        )
+                        .unwrap();
+                });
+        });
+        cx.simulate_keystrokes("escape i cmd-z escape");
+        settle_frames(&mut cx);
+        cx.update(|_, cx| assert_eq!(view.read(cx).doc.text, format!("# {original}")));
+    }
+
+    #[gpui_kit::test]
+    fn source_kill_line_deletes_text_then_line_ending_and_undo_restores_both(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, mut cx) = setup(cx, false);
+        cx.simulate_keystrokes("i ctrl-k");
+        cx.update(|_, cx| {
+            assert_eq!(
+                source::text(view.read(cx).editor.as_ref().unwrap().read(cx)),
+                "\n\nA quiet world.\n"
+            )
+        });
+        cx.simulate_keystrokes("ctrl-k");
+        cx.update(|_, cx| {
+            assert_eq!(
+                source::text(view.read(cx).editor.as_ref().unwrap().read(cx)),
+                "\nA quiet world.\n"
+            )
+        });
+        cx.simulate_keystrokes("cmd-z cmd-z escape");
+        cx.update(|_, cx| assert_eq!(view.read(cx).doc.text, "# Hello\n\nA quiet world.\n"));
     }
 
     #[gpui_kit::test]
@@ -2644,8 +2800,13 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .read(cx)
-                .cursor_position()
-                .line
+                .source_buffer()
+                .unwrap()
+                .line_position(source::cursor(
+                    view.read(cx).editor.as_ref().unwrap().read(cx),
+                ))
+                .unwrap()
+                .0
         });
         assert!(line > 0);
         cx.simulate_keystrokes("ctrl-e x escape");

@@ -73,7 +73,7 @@ Open more documents with **⌘O** (multiple selection supported), **File → Ope
 
 The command prompt accepts `w`, `q`, `wq`, `x`, `q!`, `e`, `e!`, `help`, `theme`, `e <path>`, `open <path>`, and `new [path]`. `q!` discards unsaved edits; `e!` replaces the buffer from disk. Ordinary close and reload ask before discarding edits.
 
-Source mode has native selection, clipboard, undo/redo, soft wrapping, and Emacs-style movement: `C-f/b/n/p`, `C-a/e`, `M-f/b`, `C-d/h`, and `C-k` (delete to end of line). These are familiar shortcuts, not a full Vim or Emacs implementation: there is no Vim operator grammar, visual mode, kill ring, or general Ex parser. Undo history persists when switching between reading and editing. The two modes share a document location: entering source places the caret near the top visible reading line, and returning to the reader follows the source viewport. Source uses the same text size, colors, line spacing, and column width in a monospaced font. Position matching within wrapped paragraphs and complex blocks is approximate.
+Source mode has native selection, clipboard, undo/redo, soft wrapping, and Emacs-style movement: `C-f/b/n/p`, `C-a/e`, `M-f/b`, `C-d/h`, and `C-k` (delete to end of line). These are familiar shortcuts, not a full Vim or Emacs implementation: there is no Vim operator grammar, visual mode, kill ring, or general Ex parser. Undo history persists when switching between reading and editing. The two modes share a document location: entering source places the caret near the top visible reading line, and returning to the reader follows the source viewport. Source keeps every Markdown marker visible in a monospaced font, with the reader’s heading sizes and weights, bold/italic/strikethrough text, link colors, and inline-code styling. Fenced code stays syntax highlighted in both modes; unknown languages use plain code text. Formatting updates as you type, and changing appearance or text size preserves selection and undo history. Both modes share the same column width and body line spacing. Position matching within wrapped paragraphs and complex blocks is approximate.
 
 ## Appearance
 
@@ -118,7 +118,7 @@ Diagrams are static: embedded links and callbacks are not interactive. In commen
 
 ## Implementation and checks
 
-GPUI Kit 0.12.0 provides the pinned GPUI engine and its Base text primitives; the styled component library is disabled. Markdown is retained and parsed outside rendering, reading uses a virtualized block list, and the source editor is created only when first needed. The app does not continuously redraw while idle. Release builds use thin LTO. Startup latency and large-document performance have not yet been benchmarked.
+GPUI Kit 0.12.0 provides the pinned GPUI engine and its Base text primitives; the styled component library is disabled. Markdown is retained and parsed outside rendering, reading uses a virtualized block list, and the source editor is created only when first needed. Styled source uses a local GPUI Rich compatibility copy (see [vendor/README.md](vendor/README.md)); Markdown bytes remain authoritative, with no rich-text serialization. Code highlighting uses Syntect with a bounded shared cache. The app does not continuously redraw while idle. Release builds use thin LTO. Startup latency and large-document performance have not yet been benchmarked.
 
 ```sh
 cargo test --no-default-features --lib  # file safety, Unicode search, CLI

@@ -4,6 +4,8 @@
 mod app;
 mod mermaid;
 mod session;
+mod source;
+mod syntax;
 mod theme;
 
 use anyhow::{Context, Result, ensure};

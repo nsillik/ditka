@@ -99,23 +99,13 @@ impl Palette {
             .with_paragraph_gap(rems(0.95))
             .with_heading(move |level| {
                 StyleRefinement::default()
-                    .font_family(if level == 1 {
-                        "Charter"
-                    } else {
-                        ".SystemUIFont"
-                    })
+                    .font_family(heading_family(level))
                     .font_weight(if level == 1 {
-                        FontWeight::NORMAL
+                        FontWeight::BOLD
                     } else {
                         FontWeight::SEMIBOLD
                     })
-                    .text_size(px(font_size
-                        * match level {
-                            1 => 2.0,
-                            2 => 1.22,
-                            3 => 1.06,
-                            _ => 1.0,
-                        }))
+                    .text_size(px(font_size * heading_scale(level)))
                     .line_height(relative(1.35))
             })
             .with_code_block(
@@ -131,5 +121,21 @@ impl Palette {
                     .font_family("Menlo")
                     .text_size(px(font_size * 0.75)),
             )
+    }
+}
+
+pub fn heading_scale(level: u8) -> f32 {
+    match level {
+        1 => 2.,
+        2 => 1.22,
+        3 => 1.06,
+        _ => 1.,
+    }
+}
+pub fn heading_family(level: u8) -> &'static str {
+    if level == 1 {
+        "Charter"
+    } else {
+        ".SystemUIFont"
     }
 }

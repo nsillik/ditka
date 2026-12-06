@@ -1,0 +1,42 @@
+[package]
+name = "gpui-rich"
+version = "0.1.0-pre.3"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+description = "Non-paginated rich text document model, layout engine, and GPUI editor/renderer"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = ["gpui"]
+gpui = ["dep:base64", "dep:emojis", "dep:gpui-kit", "dep:image", "dep:skrifa", "dep:tiny-skia"]
+gpui-fast = ["gpui", "gpui-kit/gpui-fast"]
+mermaid = ["dep:merman"]
+equation = ["dep:ratex-layout", "dep:ratex-parser", "dep:ratex-svg", "dep:ratex-types"]
+
+[dependencies]
+base64 = { version = "0.22", optional = true }
+emojis = { version = "0.9.1", optional = true }
+gpui-kit = { version = "=0.12.0", default-features = false, optional = true }
+merman = { version = "0.11.0", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape"], optional = true }
+ratex-layout = { version = "0.1.16", optional = true }
+ratex-parser = { version = "0.1.16", optional = true }
+ratex-svg = { version = "0.1.16", features = ["embed-fonts"], optional = true }
+ratex-types = { version = "0.1.16", optional = true }
+regex = "1"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+smallvec = { version = "1", features = ["serde"] }
+unicode-bidi = "0.3.18"
+unicode-linebreak = "0.1"
+unicode-segmentation = "1"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+web-time = "1.1.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+image = { version = "0.25", default-features = false, optional = true }
+skrifa = { version = "0.44", optional = true }
+tiny-skia = { version = "0.11", optional = true }
