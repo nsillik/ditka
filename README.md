@@ -99,6 +99,23 @@ Before saving, Ditka compares the current disk contents with its last accepted s
 
 Markdown supports headings, emphasis, lists, tasks, tables, quotes, links, and code blocks through GPUI Base's Markdown renderer. Local images resolve relative to the document. Links open with the system handler. Remote images are not fetched, code is not syntax highlighted, and embedded HTML/JavaScript is not a browser surface. Heading-fragment navigation and live stdin streaming are not implemented.
 
+## Mermaid diagrams
+
+Fenced `mermaid` blocks render as diagrams in reading and comment modes. Press **i** to edit their source like any other Markdown.
+
+```mermaid
+flowchart LR
+    Read -->|i| Edit
+    Edit -->|Esc| Read
+    Read -->|m| Comment
+    Comment -->|Copy all| Agent
+    Comment -->|Esc| Read
+```
+
+Rendering runs locally in Rust using [mermaid-rs-renderer](https://github.com/1jehuang/mermaid-rs-renderer), with no browser, JavaScript runtime, or network service. Diagrams follow Ditka's light/dark appearance, fit the reading column, and are cached after background rendering. Flowcharts, sequence, state, class, ER, and pie diagrams are covered by Ditka's tests; other diagram types depend on the renderer's support. This is not full Mermaid.js compatibility. Rendering errors show the original code with an explanation. Large diagrams have preview limits (64 KiB of source, 256 graph nodes, 512 edges, 64 subgraphs); the source remains editable.
+
+Diagrams are static: embedded links and callbacks are not interactive. In comment mode, **click a diagram** to comment on it as a whole; individual labels are not text selections. Source and source-line mapping are preserved.
+
 ## Implementation and checks
 
 GPUI Kit 0.12.0 provides the pinned GPUI engine and its Base text primitives; the styled component library is disabled. Markdown is retained and parsed outside rendering, reading uses a virtualized block list, and the source editor is created only when first needed. The app does not continuously redraw while idle. Release builds use thin LTO. Startup latency and large-document performance have not yet been benchmarked.

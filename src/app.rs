@@ -160,6 +160,7 @@ impl Global for SharedAppearance {}
 pub struct Ditka {
     doc: Document,
     reader: Entity<TextViewState>,
+    mermaid: crate::mermaid::Mermaid,
     editor: Option<Entity<EditorState>>,
     prompt: Entity<InputState>,
     focus: FocusHandle,
@@ -347,6 +348,7 @@ impl Ditka {
         let mut this = Self {
             doc,
             reader,
+            mermaid: crate::mermaid::Mermaid::new(cx.entity_id()),
             editor: None,
             prompt,
             focus,
@@ -372,6 +374,7 @@ impl Ditka {
                 reader_subscription,
                 appearance_subscription,
                 shared_appearance_subscription,
+                cx.on_release(|this, cx| this.mermaid.clear(cx)),
             ],
             closing: false,
             close_after_save: false,
@@ -491,6 +494,7 @@ impl Ditka {
 
     fn refresh_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.comment_selection = None;
+        self.mermaid.retain_source(&self.doc.text, cx);
         self.reader
             .update(cx, |state, cx| state.set_text(&self.doc.text, cx));
         if let Some(editor) = &self.editor {
@@ -572,6 +576,7 @@ impl Ditka {
                     .then_some(origin.reader_offset)
             });
             self.pending_reader_anchor = Some((offset, exact));
+            self.mermaid.retain_source(&self.doc.text, cx);
             self.reader
                 .update(cx, |state, cx| state.set_text(&self.doc.text, cx));
         }
@@ -1059,6 +1064,33 @@ impl Ditka {
             input.focus(window, cx);
         });
         self.highlight(false, cx);
+    }
+
+    fn comment_diagram(
+        &mut self,
+        action: &crate::mermaid::CommentDiagram,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode != Mode::Comment || self.readonly || self.comment_draft.is_some() {
+            return;
+        }
+        let snapshot = self.reader.read(cx).rendered_text();
+        if snapshot.source() != self.doc.text {
+            return;
+        }
+        let Some(excerpt) = snapshot.source().get(action.range.clone()) else {
+            return;
+        };
+        let Some(anchor) =
+            Anchor::new(snapshot.source(), action.range.clone(), excerpt.to_string())
+        else {
+            return;
+        };
+        self.reader
+            .update(cx, |reader, cx| reader.clear_selection(cx));
+        self.comment_selection = Some(anchor);
+        self.add_comment(&AddComment, window, cx);
     }
 
     fn post_comment(&mut self, _: &PostComment, window: &mut Window, cx: &mut Context<Self>) {
@@ -1661,6 +1693,7 @@ impl Render for Ditka {
             .capture_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(Self::comment_mode))
             .on_action(cx.listener(Self::add_comment))
+            .on_action(cx.listener(Self::comment_diagram))
             .on_action(cx.listener(Self::post_comment))
             .on_action(cx.listener(Self::copy_comments))
             .on_action(cx.listener(Self::edit))
@@ -1737,6 +1770,7 @@ impl Render for Ditka {
                             }
                         }))
                         .child(TextView::new(&self.reader).scrollable(true).style(p.markdown(self.font_size)).size_full()
+                            .markdown_extensions(self.mermaid.extensions.clone())
                             .image_source(move |uri| {
                                 match url::Url::parse(uri.as_ref()) {
                                     Ok(url) if url.scheme() == "file" => url.to_file_path().map(ImageSource::from).unwrap_or_else(|_| uri.clone().into()),
@@ -2413,6 +2447,97 @@ mod tests {
                 window.render_frame(cx);
             });
         }
+    }
+
+    #[gpui_kit::test]
+    fn mermaid_preserves_source_across_modes_and_edits(cx: &mut TestAppContext) {
+        let source = "# Diagram\n\n```mermaid\nflowchart LR\n A[Read] --> B[Edit]\n```\n\nAfter the diagram.\n";
+        let (view, mut cx) = setup(cx, false);
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.doc = Document::scratch(source.into(), "Diagram".into());
+                app.refresh_document(window, cx);
+            })
+        });
+        settle_frames(&mut cx);
+        cx.update(|_, cx| {
+            let app = view.read(cx);
+            assert_eq!(app.reader.read(cx).rendered_text().source(), source);
+        });
+        cx.simulate_keystrokes("i");
+        settle_frames(&mut cx);
+        cx.update(|_, cx| {
+            assert_eq!(
+                view.read(cx)
+                    .editor
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .as_str(),
+                source
+            );
+        });
+        let edited = source.replace("B[Edit]", "B[Comment]");
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.editor
+                    .as_ref()
+                    .unwrap()
+                    .update(cx, |state, cx| state.set_value(edited.clone(), window, cx));
+            })
+        });
+        cx.simulate_keystrokes("escape");
+        settle_frames(&mut cx);
+        cx.update(|_, cx| {
+            let app = view.read(cx);
+            assert_eq!(app.doc.text, edited);
+            assert_eq!(app.reader.read(cx).rendered_text().source(), edited);
+        });
+        cx.simulate_keystrokes("m escape");
+        settle_frames(&mut cx);
+        cx.update(|_, cx| assert_eq!(view.read(cx).doc.text, edited));
+    }
+
+    #[gpui_kit::test]
+    fn clicking_a_diagram_comments_on_its_source_without_changing_it(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt;
+        let source = "```mermaid\nflowchart LR\n A --> B\n```\n";
+        let (view, mut cx) = setup(cx, false);
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.doc = Document::scratch(source.into(), "Diagram".into());
+                app.refresh_document(window, cx);
+            })
+        });
+        settle_frames(&mut cx);
+        cx.update(|window, cx| window.click(("mermaid", 0usize), cx));
+        cx.update(|_, cx| assert!(view.read(cx).comment_draft.is_none()));
+        cx.simulate_keystrokes("m");
+        settle_frames(&mut cx);
+        cx.update(|window, cx| window.click(("mermaid", 0usize), cx));
+        settle_frames(&mut cx);
+        cx.update(|window, cx| {
+            let app = view.read(cx);
+            assert_eq!(app.comment_draft.as_ref().unwrap().quote, source.trim_end());
+            app.comment_input.clone().update(cx, |input, cx| {
+                input.set_value("Clarify this link", window, cx)
+            });
+        });
+        cx.simulate_keystrokes("cmd-enter");
+        settle_frames(&mut cx);
+        cx.update(|_, cx| {
+            let app = view.read(cx);
+            assert_eq!(app.comments.entries.len(), 1);
+            assert_eq!(
+                app.comments.entries[0].anchor.resolve(&app.doc.text),
+                Some(0..source.trim_end().len())
+            );
+            assert_eq!(app.doc.text, source);
+        });
+        cx.update(|_, cx| view.update(cx, |app, _| app.readonly = true));
+        cx.update(|window, cx| window.click(("mermaid", 0usize), cx));
+        cx.update(|_, cx| assert!(view.read(cx).comment_draft.is_none()));
     }
 
     #[gpui_kit::test]

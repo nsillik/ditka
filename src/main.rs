@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Ditka contributors
 
 mod app;
+mod mermaid;
 mod session;
 mod theme;
 
