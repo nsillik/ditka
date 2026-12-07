@@ -1266,6 +1266,7 @@ impl Ditka {
         div()
             .id("comments-panel")
             .test_support()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .w(px(280.))
             .h_full()
             .flex_shrink_0()
@@ -1541,6 +1542,31 @@ impl Ditka {
         self.reader.read(cx).list_state().scroll_by(px(pixels));
         cx.notify();
     }
+
+    fn scroll_surroundings(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // The document and comments handle their own wheel events and stop
+        // bubbling. Everything else, including header/footer and gutters,
+        // scrolls the currently visible document.
+        if self.mode == Mode::Edit {
+            let delta = event.delta.pixel_delta(px(36.));
+            let (x, y) = (f32::from(delta.x), f32::from(delta.y));
+            let (delta_x, delta_y) = if event.modifiers.shift && x.abs() < 0.01 {
+                (y, 0.)
+            } else {
+                (x, y)
+            };
+            if let Some(editor) = &self.editor {
+                editor.update(cx, |editor, cx| {
+                    editor.dispatch_command(
+                        ::gpui_rich::model::command::RichCommand::ScrollBy { delta_x, delta_y },
+                        cx,
+                    );
+                });
+            }
+        } else {
+            self.scroll(-f32::from(event.delta.pixel_delta(px(20.)).y), cx);
+        }
+    }
     fn toggle_theme(&mut self, _: &ToggleTheme, window: &mut Window, cx: &mut Context<Self>) {
         self.set_appearance(
             if self.dark {
@@ -1697,6 +1723,7 @@ impl Render for Ditka {
                 "DitkaRead"
             })
             .track_focus(&self.focus)
+            .on_scroll(cx.listener(Self::scroll_surroundings))
             .capture_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(Self::comment_mode))
             .on_action(cx.listener(Self::add_comment))
@@ -1767,9 +1794,11 @@ impl Render for Ditka {
             div().flex_1().min_h_0().w_full().flex().justify_center().gap(px(24.)).px(px(32.)).pt(px(28.)).pb(px(18.))
                 .child(if editing {
                     div().size_full().max_w(px(680.))
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .child(gpui_kit::base::FocusableExt::focus_ring(RichEditor::new(self.editor.as_ref().unwrap()), false)).into_any_element()
                 } else {
                     div().h_full().flex_1().min_w_0().max_w(px(680.)).font_family("Charter").font_weight(FontWeight::NORMAL).text_size(px(self.font_size)).line_height(relative(1.6))
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, window, cx| {
                             if this.mode == Mode::Comment && event.button == MouseButton::Left {
                                 cx.on_next_frame(window, |this, _, cx| this.capture_comment_selection(cx));
@@ -2453,6 +2482,143 @@ mod tests {
                 window.simulate_next_frame(cx);
                 window.render_frame(cx);
             });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn wheel_scrolls_document_from_gutters_and_chrome_without_double_scrolling(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{ListOffset, ScrollDelta, ScrollEvent, point, px};
+        let (view, mut cx) = setup(cx, false);
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.doc = Document::scratch(
+                    (0..100)
+                        .map(|i| format!("## Section {i}\n\nA paragraph with some words.\n\n"))
+                        .collect(),
+                    "Long report".into(),
+                );
+                app.refresh_document(window, cx);
+            })
+        });
+        for keys in ["", "m", "escape i"] {
+            if !keys.is_empty() {
+                cx.simulate_keystrokes(keys);
+            }
+            settle_frames(&mut cx);
+            let (bounds, size, editing, caret) = cx.update(|window, cx| {
+                let app = view.read(cx);
+                let editing = app.mode == Mode::Edit;
+                let bounds = if editing {
+                    app.editor
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .query(rich_view::ViewportBounds)
+                        .unwrap()
+                } else {
+                    app.reader.read(cx).bounds()
+                };
+                let caret = app
+                    .editor
+                    .as_ref()
+                    .map(|editor| source::cursor_position(editor.read(cx)));
+                (bounds, window.viewport_size(), editing, caret)
+            });
+            let positions = [
+                bounds.center(),
+                point(px(8.), bounds.center().y),
+                point(size.width - px(8.), bounds.center().y),
+                point(size.width / 2., px(20.)),
+                point(size.width / 2., size.height - px(12.)),
+            ];
+            let mut expected = None;
+            for position in positions {
+                cx.update(|_, cx| {
+                    view.update(cx, |app, cx| {
+                        if editing {
+                            app.editor.as_ref().unwrap().update(cx, |editor, cx| {
+                                editor.dispatch_command(
+                                    ::gpui_rich::model::command::RichCommand::ScrollBy {
+                                        delta_x: 0.,
+                                        delta_y: 100_000.,
+                                    },
+                                    cx,
+                                );
+                            });
+                        } else {
+                            app.reader
+                                .read(cx)
+                                .list_state()
+                                .scroll_to(ListOffset::default());
+                        }
+                        cx.notify();
+                    })
+                });
+                settle_frames(&mut cx);
+                cx.simulate_event(ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
+                    ..Default::default()
+                });
+                settle_frames(&mut cx);
+                let actual = cx.update(|_, cx| {
+                    let app = view.read(cx);
+                    if editing {
+                        let editor = app.editor.as_ref().unwrap().read(cx);
+                        assert_eq!(
+                            Some(source::cursor_position(editor)),
+                            caret,
+                            "wheel must not move the caret"
+                        );
+                        (0, px(editor.query(rich_view::ViewState).scroll_y))
+                    } else {
+                        let top = app.reader.read(cx).list_state().logical_scroll_top();
+                        (top.item_ix, top.offset_in_item)
+                    }
+                });
+                assert_ne!(
+                    actual,
+                    (0, px(0.)),
+                    "no scroll at {position:?}, mode {keys}"
+                );
+                assert_eq!(
+                    *expected.get_or_insert(actual),
+                    actual,
+                    "scroll speed at {position:?}, mode {keys}"
+                );
+                if editing {
+                    assert_eq!(actual.1, px(120.));
+                }
+            }
+            if keys == "m" {
+                let panel = cx.update(|window, _| {
+                    use gpui_kit::test::TestWindowExt;
+                    window.find("comments-panel").bounds()
+                });
+                let before = cx.update(|_, cx| {
+                    view.read(cx)
+                        .reader
+                        .read(cx)
+                        .list_state()
+                        .logical_scroll_top()
+                });
+                cx.simulate_event(ScrollEvent {
+                    position: panel.center(),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
+                    ..Default::default()
+                });
+                settle_frames(&mut cx);
+                let after = cx.update(|_, cx| {
+                    view.read(cx)
+                        .reader
+                        .read(cx)
+                        .list_state()
+                        .logical_scroll_top()
+                });
+                assert_eq!(before, after, "comments must not scroll the document");
+            }
         }
     }
 
