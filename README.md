@@ -18,6 +18,14 @@ A tiny, native Markdown reader, editor, and commenting app. Beautiful type, almo
 
 Light and dark themes. Local images. Mermaid diagrams. One window per document. Files reload when your agents update them; unsaved work stays protected. No Electron, browser, or background service.
 
+## A little Space to read.
+
+Select a Markdown file in Finder and press **Space**. Quick Look brings Ditka’s typography, syntax colors, and light/dark styling to a preview—without launching the app.
+
+![Ditka’s Quick Look preview in Finder, with styled headings and syntax-highlighted Rust](docs/screenshots/quicklook.png)
+
+Included in the macOS app bundle. [Setup and preview limits](docs/guide.md#finder-quick-look).
+
 ## Try it
 
 **macOS first.** Install Rust through rustup and Xcode Command Line Tools, then run from this checkout:

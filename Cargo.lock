@@ -1655,6 +1655,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ditka-quicklook-renderer"
+version = "0.1.0"
+dependencies = [
+ "markdown",
+ "regex",
+ "syntect",
+]
+
+[[package]]
 name = "dlib"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -43,6 +43,16 @@ Open more documents with **⌘O** (multiple selection supported), **File → Ope
 
 `:e /path/to/file.md` still replaces the current document and requires saving changes first. `:new` opens an empty window, and `:new <path>` is an alias for `:open <path>`. Relative paths resolve beside the current document; spaces in paths are supported. The macOS bundle accepts Markdown files through Finder's **Open With** and file-open events; it does not change your default Markdown application. Opening the bundle by itself shows the welcome page. Linux and Windows have not been validated.
 
+## Finder Quick Look
+
+The macOS app bundle includes a Quick Look extension. Build it with `./scripts/package-macos.sh`, copy `target/Ditka.app` to your Applications folder, and open it once. In Finder, select an `.md`, `.markdown`, or `.mdown` file and press **Space**. If macOS has not enabled it automatically, enable **Ditka Quick Look** in **System Settings → General → Login Items & Extensions → Quick Look**. Installing only the CLI with `cargo install` does not install the extension.
+
+Previews use Ditka's typography, syntax colors, and the system's light/dark appearance. They are read-only and do not launch Ditka. The renderer runs locally in Rust; macOS displays the generated HTML, with no scripts or network access. Preview input is limited to 2 MiB of UTF-8 Markdown. Larger documents can still be opened in Ditka.
+
+Quick Look's sandbox grants access to the selected document, not its neighboring images. Embedded image data URLs render; other images show their alt text and an **Open in Ditka** hint. Mermaid blocks appear as source. For diagrams, local images, editing, and comments, open the document in Ditka.
+
+The packaging script signs the app and extension ad hoc for local use. `DITKA_SIGN_IDENTITY` can select another signing identity; this does not notarize a distributable release.
+
 ## Keys
 
 `C-` means Control, `M-` means Option/Alt, and `⌘` means Command. These are reader bindings; ordinary typing works in source mode.

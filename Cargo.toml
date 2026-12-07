@@ -6,6 +6,12 @@ description = "A quiet, keyboard-first Markdown reader and modal editor"
 license = "GPL-3.0-or-later"
 rust-version = "1.100"
 
+[workspace]
+members = ["macos/quicklook/renderer"]
+exclude = ["vendor/gpui-rich"]
+default-members = ["."]
+resolver = "3"
+
 [features]
 default = ["desktop"]
 ui-tests = ["desktop", "gpui-kit/test-support"]

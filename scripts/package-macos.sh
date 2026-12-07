@@ -4,8 +4,27 @@
 set -eu
 cd "$(dirname "$0")/.."
 cargo build --release --locked
+cargo build --release --locked -p ditka-quicklook-renderer
 bundle="target/Ditka.app/Contents"
 mkdir -p "$bundle/MacOS"
 cp target/release/ditka "$bundle/MacOS/ditka"
 cp assets/Info.plist "$bundle/Info.plist"
+extension="$bundle/PlugIns/DitkaQuickLook.appex"
+mkdir -p "$extension/Contents/MacOS"
+cp macos/quicklook/Info.plist "$extension/Contents/Info.plist"
+xcrun swiftc -O -whole-module-optimization -parse-as-library -emit-executable \
+    -application-extension -module-name DitkaQuickLook \
+    -target "$(uname -m)-apple-macosx13.0" \
+    -sdk "$(xcrun --sdk macosx --show-sdk-path)" \
+    -import-objc-header macos/quicklook/Renderer.h \
+    macos/quicklook/PreviewProvider.swift \
+    -L target/release -lditka_quicklook_renderer \
+    -framework QuickLookUI -framework AppKit -liconv \
+    -Xlinker -dead_strip -Xlinker -e -Xlinker _NSExtensionMain \
+    -o "$extension/Contents/MacOS/DitkaQuickLook"
+identity="${DITKA_SIGN_IDENTITY:--}"
+codesign --force --sign "$identity" --timestamp=none \
+    --entitlements macos/quicklook/Entitlements.plist "$extension"
+codesign --force --sign "$identity" --timestamp=none "${bundle%/Contents}"
+codesign --verify --deep --strict "${bundle%/Contents}"
 printf 'Built %s/target/Ditka.app\n' "$PWD"

@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (c) 2026 Ditka contributors */
+:root{color-scheme:light dark;--paper:#faf9f6;--ink:#2e322c;--muted:#818579;--line:#e5e5dc;--accent:#526b46;--code:#f0f0e9}
+@media(prefers-color-scheme:dark){:root{--paper:#1d201f;--ink:#deddd5;--muted:#92988f;--line:#363c37;--accent:#a8bc95;--code:#272c28}}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:19px/1.6 Charter,Georgia,serif;-webkit-text-size-adjust:100%;overflow-wrap:break-word}
+main{max-width:760px;margin:auto;padding:36px 40px 56px}p{margin:0 0 1em}h1,h2,h3,h4,h5,h6{line-height:1.35;margin:1.7em 0 .6em;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-weight:600}h1{font-family:Charter,Georgia,serif;font-size:2em;font-weight:700}h2{font-size:1.22em}h3{font-size:1.06em}h4,h5,h6{font-size:1em}main>:first-child{margin-top:0}
+a{color:var(--accent)}blockquote{color:var(--muted);border-left:2px solid var(--line);padding-left:18px;margin:1em 0}hr{border:0;border-top:1px solid var(--line);margin:1.8em 0}li{margin:.25em 0}input[type=checkbox]{accent-color:var(--accent)}
+code{font:14.25px/1.6 Menlo,monospace;background:var(--code);padding:1px 4px;border-radius:3px}pre{background:var(--code);border:1px solid var(--line);padding:16px;border-radius:5px;overflow:auto;line-height:1.65}pre code,pre .code{background:transparent;font:13.3px/1.65 Menlo,monospace;padding:0}pre .code{color:var(--ink)}
+table{border-collapse:collapse;display:block;overflow:auto;margin:1em 0;font-size:.9em}td,th{border:1px solid var(--line);padding:6px 12px;text-align:left}th{font-weight:600}img{max-width:100%;height:auto}.image-placeholder{display:block;padding:14px 18px;border:1px solid var(--line);border-radius:5px;color:var(--muted);font:14px/1.6 -apple-system,sans-serif}.image-placeholder small{display:block;font-size:12px}
+@media(max-width:480px){main{padding:24px}body{font-size:17px}}

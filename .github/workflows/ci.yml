@@ -25,10 +25,14 @@ jobs:
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
       - name: Formatting
-        run: cargo fmt --check
+        run: cargo fmt -p ditka -p ditka-quicklook-renderer --check
       - name: Core tests
         run: cargo test --locked --no-default-features --lib
       - name: Native UI tests
         run: cargo test --locked --features ui-tests
       - name: Build app bundle
         run: ./scripts/package-macos.sh
+      - name: Quick Look renderer and Swift bridge tests
+        run: |
+          cargo test --locked -p ditka-quicklook-renderer
+          ./scripts/test-quicklook.sh
