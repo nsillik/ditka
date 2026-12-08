@@ -33,6 +33,9 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          shared-key: macos
+          save-if: false
       - name: Test release revision
         run: |
           cargo fmt -p ditka -p ditka-quicklook-renderer --check
