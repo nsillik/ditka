@@ -15,6 +15,7 @@ cargo test --locked --no-default-features --lib
 cargo test --locked --features ui-tests
 cargo test --locked -p ditka-quicklook-renderer
 ./scripts/package-macos.sh
+./scripts/release-macos.sh --check
 ./scripts/test-quicklook.sh
 ```
 
@@ -23,6 +24,8 @@ For visual changes, check both themes and all three modes in the native app. Hea
 Quick Look uses a small Swift extension linked to the Rust renderer in `macos/quicklook`. The bridge test requires the release renderer built by the packaging script. Check previews in Finder with Space; `qlmanage -p` does not reliably exercise modern preview extensions.
 
 The [guide](docs/guide.md) describes file handling and mode behavior. Third-party source and compatibility changes are documented in [vendor/README.md](vendor/README.md).
+
+Maintainers: see [releasing](docs/releasing.md) for the signed and notarized GitHub release process.
 
 ## Screenshots
 

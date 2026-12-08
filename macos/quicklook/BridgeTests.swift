@@ -20,7 +20,7 @@ enum BridgeTests {
                 _ = try PreviewProvider.previewData(at: file)
                 preconditionFailure("Invalid or oversized input was accepted")
             } catch {
-                precondition((error as NSError).domain == "dev.novelt.ditka.quicklook")
+                precondition((error as NSError).domain == "xyz.novelt.ditka.quicklook")
             }
         }
         try FileManager.default.removeItem(at: file)

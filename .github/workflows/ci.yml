@@ -30,8 +30,8 @@ jobs:
         run: cargo test --locked --no-default-features --lib
       - name: Native UI tests
         run: cargo test --locked --features ui-tests
-      - name: Build app bundle
-        run: ./scripts/package-macos.sh
+      - name: Check distributable bundle
+        run: ./scripts/release-macos.sh --check
       - name: Quick Look renderer and Swift bridge tests
         run: |
           cargo test --locked -p ditka-quicklook-renderer

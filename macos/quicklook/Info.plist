@@ -3,7 +3,7 @@
 <plist version="1.0"><dict>
 <key>CFBundleName</key><string>Ditka Quick Look</string>
 <key>CFBundleDisplayName</key><string>Ditka Quick Look</string>
-<key>CFBundleIdentifier</key><string>dev.novelt.ditka.quicklook</string>
+<key>CFBundleIdentifier</key><string>xyz.novelt.ditka.quicklook</string>
 <key>CFBundleExecutable</key><string>DitkaQuickLook</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
 <key>CFBundleVersion</key><string>0.1.0</string>

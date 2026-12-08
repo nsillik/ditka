@@ -51,7 +51,7 @@ Previews use Ditka's typography, syntax colors, and the system's light/dark appe
 
 Quick Look's sandbox grants access to the selected document, not its neighboring images. Embedded image data URLs render; other images show their alt text and an **Open in Ditka** hint. Mermaid blocks appear as source. For diagrams, local images, editing, and comments, open the document in Ditka.
 
-The packaging script signs the app and extension ad hoc for local use. `DITKA_SIGN_IDENTITY` can select another signing identity; this does not notarize a distributable release.
+The packaging script signs the app and extension ad hoc for local use. [GitHub release builds](releasing.md) use a Developer ID signature and Apple notarization.
 
 ## Keys
 

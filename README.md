@@ -28,7 +28,9 @@ Included in the macOS app bundle. [Setup and preview limits](docs/guide.md#finde
 
 ## Try it
 
-**macOS first.** Install Rust through rustup and Xcode Command Line Tools, then run from this checkout:
+**macOS first.** Signed and notarized downloads will appear on [GitHub Releases](https://github.com/nsillik/ditka/releases). Unzip the archive, move `Ditka.app` to Applications, and open it once. Then select a Markdown file in Finder and press **Space** for Quick Look.
+
+To build from source, install Rust through rustup and Xcode Command Line Tools:
 
 ```sh
 cargo run --release -- README.md

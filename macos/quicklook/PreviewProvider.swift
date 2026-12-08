@@ -48,7 +48,7 @@ final class PreviewProvider: QLPreviewProvider, QLPreviewingController {
     }
 
     private static func previewError(_ message: String) -> NSError {
-        NSError(domain: "dev.novelt.ditka.quicklook", code: 1,
+        NSError(domain: "xyz.novelt.ditka.quicklook", code: 1,
                 userInfo: [NSLocalizedDescriptionKey: message])
     }
 }
