@@ -21,12 +21,15 @@ if [ "$mode" = release ]; then
         printf 'Release requires a clean working tree.\n' >&2
         exit 1
     fi
-    if [ "$(git branch --show-current)" != main ]; then
-        printf 'Release from the main branch.\n' >&2
-        exit 1
-    fi
     : "${DITKA_SIGN_IDENTITY:?Set DITKA_SIGN_IDENTITY to a Developer ID Application identity}"
-    : "${DITKA_NOTARY_PROFILE:?Set DITKA_NOTARY_PROFILE to a notarytool Keychain profile}"
+    if [ -n "${DITKA_NOTARY_PROFILE:-}" ]; then
+        set -- --keychain-profile "$DITKA_NOTARY_PROFILE"
+    else
+        : "${DITKA_NOTARY_KEY_FILE:?Set DITKA_NOTARY_PROFILE or DITKA_NOTARY_KEY_FILE}"
+        : "${DITKA_NOTARY_KEY_ID:?Set DITKA_NOTARY_KEY_ID for App Store Connect notarization}"
+        : "${DITKA_NOTARY_ISSUER:?Set DITKA_NOTARY_ISSUER for a team API key}"
+        set -- --key "$DITKA_NOTARY_KEY_FILE" --key-id "$DITKA_NOTARY_KEY_ID" --issuer "$DITKA_NOTARY_ISSUER"
+    fi
     case "$DITKA_SIGN_IDENTITY" in
         'Developer ID Application:'*) ;;
         *) printf 'A Developer ID Application identity is required for public releases.\n' >&2; exit 1 ;;
@@ -40,15 +43,18 @@ if [ "$mode" = release ]; then
         exit 1
     fi
     git fetch --tags origin main
-    if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
-        printf 'main must match origin/main before release.\n' >&2
+    if ! git merge-base --is-ancestor HEAD origin/main; then
+        printf 'Release tag must point to a commit on main.\n' >&2
         exit 1
     fi
-    if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-        if [ "$(git rev-list -n 1 "$tag")" != "$(git rev-parse HEAD)" ]; then
-            printf '%s points to a different commit.\n' "$tag" >&2
-            exit 1
-        fi
+    if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null ||
+        [ "$(git rev-list -n 1 "$tag")" != "$(git rev-parse HEAD)" ]; then
+        printf 'Check out %s at its tagged commit.\n' "$tag" >&2
+        exit 1
+    fi
+    if [ -z "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+        printf 'Push %s to origin before releasing.\n' "$tag" >&2
+        exit 1
     fi
     if gh release view "$tag" --json url >/dev/null 2>&1; then
         printf '%s already has a GitHub release or draft.\n' "$tag" >&2
@@ -82,7 +88,7 @@ mkdir -p "$assets"
 upload="$assets/notary-upload.zip"
 ditto -c -k --keepParent --sequesterRsrc "$bundle" "$upload"
 result="$assets/notary-result.json"
-if ! xcrun notarytool submit "$upload" --keychain-profile "$DITKA_NOTARY_PROFILE" --wait --output-format json > "$result"; then
+if ! xcrun notarytool submit "$upload" "$@" --wait --output-format json > "$result"; then
     cat "$result" >&2
     exit 1
 fi
@@ -90,7 +96,7 @@ if [ "$(jq -r '.status' "$result")" != Accepted ]; then
     jq -r '.message // .status // "Notarization failed"' "$result" >&2
     id="$(jq -r '.id // empty' "$result")"
     if [ -n "$id" ]; then
-        xcrun notarytool log "$id" --keychain-profile "$DITKA_NOTARY_PROFILE" >&2 || true
+        xcrun notarytool log "$id" "$@" >&2 || true
     fi
     exit 1
 fi
@@ -103,9 +109,5 @@ filename="Ditka-$tag-macos-$arch.zip"
 ditto -c -k --keepParent --sequesterRsrc "$bundle" "$assets/$filename"
 (cd "$assets" && shasum -a 256 "$filename" > SHA256SUMS)
 
-if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-    git tag -a "$tag" -m "Ditka $tag"
-fi
-git push origin "$tag"
 gh release create "$tag" "$assets/$filename" "$assets/SHA256SUMS" \
     --repo nsillik/ditka --verify-tag --title "Ditka $tag" --generate-notes

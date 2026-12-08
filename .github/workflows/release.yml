@@ -1,0 +1,80 @@
+name: Release macOS
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macos-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: release
+    env:
+      CARGO_TERM_COLOR: always
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check tag version
+        run: |
+          set -euo pipefail
+          actual="$(cargo metadata --no-deps --locked --format-version 1 | jq -r '.packages[] | select(.name == "ditka") | .version')"
+          test "$GITHUB_REF_NAME" = "v$actual" || { echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version $actual" >&2; exit 1; }
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - name: Test release revision
+        run: |
+          cargo fmt -p ditka -p ditka-quicklook-renderer --check
+          cargo test --locked --features ui-tests
+          cargo test --locked -p ditka-quicklook-renderer
+      - name: Import signing certificate and notary key
+        env:
+          APPLE_DEVELOPER_ID_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          : "${APPLE_DEVELOPER_ID_P12_BASE64:?Missing release environment secret APPLE_DEVELOPER_ID_P12_BASE64}"
+          : "${APPLE_DEVELOPER_ID_P12_PASSWORD:?Missing release environment secret APPLE_DEVELOPER_ID_P12_PASSWORD}"
+          : "${APPLE_NOTARY_KEY_BASE64:?Missing release environment secret APPLE_NOTARY_KEY_BASE64}"
+          : "${APPLE_NOTARY_KEY_ID:?Missing release environment secret APPLE_NOTARY_KEY_ID}"
+          : "${APPLE_NOTARY_ISSUER:?Missing release environment secret APPLE_NOTARY_ISSUER}"
+          cert="$RUNNER_TEMP/ditka-developer-id.p12"
+          notary_key="$RUNNER_TEMP/AuthKey_${APPLE_NOTARY_KEY_ID}.p8"
+          keychain="$RUNNER_TEMP/ditka-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          printf '%s' "$APPLE_DEVELOPER_ID_P12_BASE64" | base64 -D > "$cert"
+          printf '%s' "$APPLE_NOTARY_KEY_BASE64" | base64 -D > "$notary_key"
+          chmod 600 "$cert" "$notary_key"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$cert" -P "$APPLE_DEVELOPER_ID_P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p')"
+          test -n "$identity" || { echo 'Imported certificate is not a Developer ID Application identity' >&2; exit 1; }
+          printf 'DITKA_SIGN_IDENTITY=%s\nDITKA_NOTARY_KEY_FILE=%s\n' "$identity" "$notary_key" >> "$GITHUB_ENV"
+      - name: Sign, notarize, and publish
+        env:
+          DITKA_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          DITKA_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: ./scripts/release-macos.sh
+      - name: Remove temporary signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/ditka-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/ditka-developer-id.p12" "$RUNNER_TEMP"/AuthKey_*.p8
