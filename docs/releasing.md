@@ -31,16 +31,16 @@ Set the password, key ID, and issuer ID through the GitHub secret fields or `gh 
 
 1. Update the version in `Cargo.toml`, refresh `Cargo.lock`, commit, and push to `main`.
 2. Wait for the **Check** workflow to pass for that commit. It runs the unsigned release build with `./scripts/release-macos.sh --check`.
-3. Push an annotated tag for that exact commit. For version `0.1.0`:
+3. Push an annotated tag for that exact commit. For version `0.2.0`:
 
 ```sh
 git switch main
 git pull --ff-only
-git tag -a v0.1.0 -m 'Ditka v0.1.0'
-git push origin v0.1.0
+git tag -a v0.2.0 -m 'Ditka v0.2.0'
+git push origin v0.2.0
 ```
 
-Watch **Actions → Release macOS**. A successful run publishes `Ditka-v0.1.0-macos-arm64.zip` and `SHA256SUMS` on [GitHub Releases](https://github.com/nsillik/ditka/releases). No separate manual publishing step is needed. The workflow uses the repository's `GITHUB_TOKEN` to create the release; the Apple credentials stay in the `release` environment.
+Watch **Actions → Release macOS**. A successful run publishes `Ditka-v0.2.0-macos-arm64.zip` and `SHA256SUMS` on [GitHub Releases](https://github.com/nsillik/ditka/releases). No separate manual publishing step is needed. The workflow uses the repository's `GITHUB_TOKEN` to create the release; the Apple credentials stay in the `release` environment.
 
 If a run fails before publication, fix the credentials or build and rerun the workflow for the same tag. Never move a published release tag. If GitHub created a draft during a partial asset upload, inspect or remove that draft before rerunning; the script refuses to overwrite an existing release.
 

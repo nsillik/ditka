@@ -1,6 +1,6 @@
 [package]
 name = "ditka"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "A quiet, keyboard-first Markdown reader and modal editor"
 license = "GPL-3.0-or-later"
@@ -34,6 +34,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tempfile = "3.27"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSImage"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData"] }
 
 [[bin]]
 name = "ditka"

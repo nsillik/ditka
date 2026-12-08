@@ -15,6 +15,20 @@ use ditka::{cli::Cli, document::Document};
 use gpui_kit::*;
 use std::io::{IsTerminal, Read};
 
+#[cfg(target_os = "macos")]
+fn install_dock_icon() {
+    use objc2::{AnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    let main_thread = MainThreadMarker::new().expect("Ditka must start on the main thread");
+    let data = NSData::with_bytes(include_bytes!("../assets/Ditka.icns"));
+    let image = NSImage::initWithData(NSImage::alloc(), &data)
+        .expect("the bundled Ditka icon must be readable");
+    // The bundle icon serves Finder; AppKit owns the running Dock tile.
+    unsafe { NSApplication::sharedApplication(main_thread).setApplicationIconImage(Some(&image)) };
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     ensure!(
@@ -64,6 +78,8 @@ fn main() -> Result<()> {
     });
     application.run(move |cx| {
         gpui_kit::init(cx);
+        #[cfg(target_os = "macos")]
+        install_dock_icon();
         app::bind_keys(cx);
         cx.set_global(session::Session {
             windows: vec![],

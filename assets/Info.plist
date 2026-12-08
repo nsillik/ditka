@@ -5,9 +5,11 @@
 <key>CFBundleDisplayName</key><string>Ditka</string>
 <key>CFBundleIdentifier</key><string>xyz.novelt.ditka</string>
 <key>CFBundleExecutable</key><string>ditka</string>
+<key>CFBundleIconFile</key><string>Ditka</string>
+<key>CFBundleIconName</key><string>Ditka</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>0.1.0</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>0.2.0</string>
+<key>CFBundleShortVersionString</key><string>0.2.0</string>
 <key>CFBundleDocumentTypes</key><array><dict>
 <key>CFBundleTypeName</key><string>Markdown document</string>
 <key>CFBundleTypeRole</key><string>Editor</string>

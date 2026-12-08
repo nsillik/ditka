@@ -9,7 +9,15 @@ version="$(cargo metadata --no-deps --locked --format-version 1 | jq -r '.packag
 test -n "$version"
 bundle="target/Ditka.app/Contents"
 mkdir -p "$bundle/MacOS"
+mkdir -p "$bundle/Resources"
 cp target/release/ditka "$bundle/MacOS/ditka"
+xcrun actool --compile "$bundle/Resources" \
+    --platform macosx --minimum-deployment-target 13.0 \
+    --app-icon Ditka --output-partial-info-plist "$bundle/icon-info.plist" \
+    --output-format human-readable-text assets/Ditka.icon
+rm "$bundle/icon-info.plist"
+test -f "$bundle/Resources/Assets.car"
+test -f "$bundle/Resources/Ditka.icns"
 cp assets/Info.plist "$bundle/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $version" "$bundle/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$bundle/Info.plist"

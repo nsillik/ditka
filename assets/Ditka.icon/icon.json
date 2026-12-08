@@ -1,0 +1,46 @@
+{
+  "fill" : {
+    "automatic-gradient" : "srgb:0.15686,0.20784,0.26275,1.00000"
+  },
+  "groups" : [
+    {
+      "name" : "03 Page edge",
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name" : "04-edge.svg",
+          "name" : "Page edge"
+        }
+      ]
+    },
+    {
+      "name" : "02 Letterforms",
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name" : "02-d.svg",
+          "name" : "Editorial D"
+        },
+        {
+          "glass" : false,
+          "image-name" : "03-hash.svg",
+          "name" : "Markdown hash"
+        }
+      ]
+    },
+    {
+      "name" : "01 Reading page",
+      "layers" : [
+        {
+          "image-name" : "01-page.svg",
+          "name" : "Reading page"
+        }
+      ]
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : [
+      "macOS"
+    ]
+  }
+}

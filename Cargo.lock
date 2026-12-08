@@ -1634,7 +1634,7 @@ dependencies = [
 
 [[package]]
 name = "ditka"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -1645,6 +1645,9 @@ dependencies = [
  "markdown",
  "mermaid-rs-renderer",
  "notify 8.2.2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "regex",
  "serde",
  "serde_json",
@@ -1656,7 +1659,7 @@ dependencies = [
 
 [[package]]
 name = "ditka-quicklook-renderer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "markdown",
  "regex",
