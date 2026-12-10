@@ -109,5 +109,20 @@ filename="Ditka-$tag-macos-$arch.zip"
 ditto -c -k --keepParent --sequesterRsrc "$bundle" "$assets/$filename"
 (cd "$assets" && shasum -a 256 "$filename" > SHA256SUMS)
 
+cat > "$assets/install.md" <<'EOF'
+### Install on macOS
+
+Unzip the download, move `Ditka.app` to `/Applications`, and open it.
+
+For Terminal use, choose **Ditka → Install Command-Line Tool…**, or run:
+
+```sh
+sudo mkdir -p /usr/local/bin
+sudo ln -s /Applications/Ditka.app/Contents/MacOS/ditka /usr/local/bin/
+```
+
+Run `ditka --help` to verify the install. If your shell can't find it, add `/usr/local/bin` to your `PATH`.
+EOF
+
 gh release create "$tag" "$assets/$filename" "$assets/SHA256SUMS" \
-    --repo nsillik/ditka --verify-tag --title "Ditka $tag" --generate-notes
+    --repo nsillik/ditka --verify-tag --title "Ditka $tag" --notes-file "$assets/install.md" --generate-notes

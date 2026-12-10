@@ -56,9 +56,71 @@ gpui_kit::actions!(
         ZoomIn,
         ZoomOut,
         ResetZoom,
-        Reload
+        Reload,
+        #[cfg(target_os = "macos")]
+        InstallCommandLineTool
     ]
 );
+
+#[cfg(target_os = "macos")]
+fn install_command_line_tool(_: &InstallCommandLineTool, window: &mut Window, cx: &mut App) {
+    use std::{env, fs, io::ErrorKind, os::unix::fs::symlink, path::Path};
+
+    const TOOL: &str = "/Applications/Ditka.app/Contents/MacOS/ditka";
+    const BIN: &str = "/usr/local/bin";
+    const LINK: &str = "/usr/local/bin/ditka";
+    const COMMAND: &str = "sudo mkdir -p /usr/local/bin && sudo ln -s /Applications/Ditka.app/Contents/MacOS/ditka /usr/local/bin/";
+
+    let source = Path::new(TOOL);
+    if env::current_exe().as_deref().ok() != Some(source) {
+        window.prompt(
+            PromptLevel::Warning,
+            "Open Ditka from Applications",
+            Some("Move Ditka.app to /Applications and open it there to install the command-line tool."),
+            &["OK"],
+            cx,
+        );
+        return;
+    }
+
+    let result = fs::create_dir_all(BIN).and_then(|()| symlink(source, LINK));
+    let installed = result.is_ok() || fs::read_link(LINK).is_ok_and(|target| target == source);
+    if installed {
+        window.prompt(
+            PromptLevel::Info,
+            "Command-line tool installed",
+            Some("Run ditka --help in Terminal. Add /usr/local/bin to your PATH if needed."),
+            &["OK"],
+            cx,
+        );
+    } else if let Err(error) = result {
+        if error.kind() == ErrorKind::PermissionDenied && fs::symlink_metadata(LINK).is_err() {
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                "Administrator access required",
+                Some("Copy the install command and run it in Terminal."),
+                &["Copy Command", "Cancel"],
+                cx,
+            );
+            cx.spawn(async move |cx| {
+                if answer.await == Ok(0) {
+                    cx.update(|cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(COMMAND.into()))
+                    });
+                }
+            })
+            .detach();
+        } else {
+            window.prompt(
+                PromptLevel::Warning,
+                "Could not install the command-line tool",
+                Some(&format!("{LINK}: {error}")),
+                &["OK"],
+                cx,
+            );
+        }
+    }
+}
 
 pub fn bind_keys(cx: &mut App) {
     source::bind_keys(cx);
@@ -1704,7 +1766,10 @@ impl Render for Ditka {
         let image_directory = directory.clone();
         let images = self.images.clone();
         let link_base = url::Url::from_directory_path(directory).ok();
-        let root = div()
+        let root = div();
+        #[cfg(target_os = "macos")]
+        let root = root.on_action(install_command_line_tool);
+        let root = root
             .size_full()
             .flex()
             .flex_col()

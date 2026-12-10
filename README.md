@@ -30,6 +30,15 @@ Included in the macOS app bundle. [Setup and preview limits](docs/guide.md#finde
 
 **macOS first.** Signed and notarized downloads will appear on [GitHub Releases](https://github.com/nsillik/ditka/releases). Unzip the archive, move `Ditka.app` to Applications, and open it once. Then select a Markdown file in Finder and press **Space** for Quick Look.
 
+To use `ditka` in Terminal, choose **Ditka → Install Command-Line Tool…** after opening the app from Applications, or run:
+
+```sh
+sudo mkdir -p /usr/local/bin
+sudo ln -s /Applications/Ditka.app/Contents/MacOS/ditka /usr/local/bin/
+```
+
+Run `ditka --help` to verify the install. If your shell can't find it, add `/usr/local/bin` to your `PATH`.
+
 To build from source, install Rust through rustup and Xcode Command Line Tools:
 
 ```sh

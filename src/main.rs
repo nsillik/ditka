@@ -87,7 +87,13 @@ fn main() -> Result<()> {
             quitting: false,
         });
         cx.set_menus([
-            Menu::new("Ditka").items([MenuItem::action("Quit Ditka", app::Quit)]),
+            Menu::new("Ditka").items([
+                #[cfg(target_os = "macos")]
+                MenuItem::action("Install Command-Line Tool…", app::InstallCommandLineTool),
+                #[cfg(target_os = "macos")]
+                MenuItem::separator(),
+                MenuItem::action("Quit Ditka", app::Quit),
+            ]),
             Menu::new("File").items([
                 MenuItem::action("New Document", app::NewDocument),
                 MenuItem::action("Open…", app::OpenDocuments),
