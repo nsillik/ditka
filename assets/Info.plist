@@ -27,4 +27,11 @@
 </dict>
 </dict></array>
 <key>NSHighResolutionCapable</key><true/>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>SUEnableAutomaticChecks</key><true/>
+<key>SUScheduledCheckInterval</key><integer>86400</integer>
+<key>SUAllowsAutomaticUpdates</key><false/>
+<key>SUVerifyUpdateBeforeExtraction</key><true/>
+<key>SURequireSignedFeed</key><true/>
+<key>SUShowReleaseNotes</key><false/>
 </dict></plist>

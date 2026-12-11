@@ -767,23 +767,33 @@ impl Ditka {
         if self.readonly {
             return;
         }
-        self.sync_editor(cx);
         if self.doc.path.is_none() {
             self.save_as(&SaveAs, window, cx);
-            return;
+        } else {
+            self.save_to_current_path(cx);
         }
-        match self.doc.save() {
-            Ok(()) => {
-                self.modified = false;
-                self.external_change = false;
-                self.notice = Some("Saved".into());
-                if let Err(error) = self.comments.copy_to(self.doc.path.as_deref().unwrap()) {
-                    self.notice = Some(format!("Document saved; comments not saved: {error}"));
-                }
-            }
-            Err(error) => self.notice = Some(error.to_string()),
-        }
+    }
+
+    fn save_to_current_path(&mut self, cx: &mut Context<Self>) -> bool {
+        self.sync_editor(cx);
+        let result = self.doc.save().and_then(|()| {
+            self.modified = false;
+            self.external_change = false;
+            self.comments
+                .copy_to(self.doc.path.as_deref().unwrap())
+                .map_err(|error| anyhow::anyhow!("Document saved; comments not saved: {error}"))
+        });
         cx.notify();
+        match result {
+            Ok(()) => {
+                self.notice = Some("Saved".into());
+                true
+            }
+            Err(error) => {
+                self.notice = Some(error.to_string());
+                false
+            }
+        }
     }
 
     fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
@@ -870,12 +880,12 @@ impl Ditka {
                 this.closing = false;
                 match answer {
                     Ok(0) => {
-                        this.close_after_save = true;
-                        this.save(&Save, window, cx);
-                        if !this.modified && this.doc.path.is_some() {
+                        if this.doc.path.is_none() {
+                            this.close_after_save = true;
+                            this.save_as(&SaveAs, window, cx);
+                        } else if this.save_to_current_path(cx) {
                             crate::session::finish_close(window, cx);
-                        } else if this.doc.path.is_some() {
-                            this.close_after_save = false;
+                        } else {
                             crate::session::cancel_quit(cx);
                         }
                     }

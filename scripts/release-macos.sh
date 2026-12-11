@@ -22,6 +22,12 @@ if [ "$mode" = release ]; then
         exit 1
     fi
     : "${DITKA_SIGN_IDENTITY:?Set DITKA_SIGN_IDENTITY to a Developer ID Application identity}"
+    : "${DITKA_SPARKLE_PUBLIC_KEY:?Set DITKA_SPARKLE_PUBLIC_KEY to the Sparkle public key}"
+    if ! printf '%s\n' "$version" | LC_ALL=C grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+        printf 'The macOS release workflow publishes stable versions only.\n' >&2
+        exit 1
+    fi
+    export DITKA_SPARKLE_FEED_URL=https://github.com/nsillik/ditka/releases/latest/download/appcast.xml
     if [ -n "${DITKA_NOTARY_PROFILE:-}" ]; then
         set -- --keychain-profile "$DITKA_NOTARY_PROFILE"
     else
@@ -77,6 +83,9 @@ done
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Contents/Info.plist")" = xyz.novelt.ditka
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$extension/Contents/Info.plist")" = xyz.novelt.ditka.quicklook
 codesign --verify --deep --strict "$bundle"
+test -L "$bundle/Contents/Frameworks/Sparkle.framework/Sparkle"
+test -x "$bundle/Contents/Frameworks/Sparkle.framework/Sparkle"
+test -s "$bundle/Contents/Resources/Sparkle-LICENSE.txt"
 
 if [ "$mode" = --check ]; then
     printf 'Release build check passed for %s (%s). No release was published.\n' "$tag" "$arch"
@@ -108,6 +117,7 @@ spctl --assess --type exec --verbose "$bundle"
 filename="Ditka-$tag-macos-$arch.zip"
 ditto -c -k --keepParent --sequesterRsrc "$bundle" "$assets/$filename"
 (cd "$assets" && shasum -a 256 "$filename" > SHA256SUMS)
+./scripts/make-appcast.sh "$assets/$filename" "$tag" "$assets/appcast.xml"
 
 cat > "$assets/install.md" <<'EOF'
 ### Install on macOS
@@ -124,5 +134,5 @@ sudo ln -s /Applications/Ditka.app/Contents/MacOS/ditka /usr/local/bin/
 Run `ditka --help` to verify the install. If your shell can't find it, add `/usr/local/bin` to your `PATH`.
 EOF
 
-gh release create "$tag" "$assets/$filename" "$assets/SHA256SUMS" \
-    --repo nsillik/ditka --verify-tag --title "Ditka $tag" --notes-file "$assets/install.md" --generate-notes
+gh release create "$tag" "$assets/$filename" "$assets/SHA256SUMS" "$assets/appcast.xml" \
+    --repo nsillik/ditka --verify-tag --latest --title "Ditka $tag" --notes-file "$assets/install.md" --generate-notes
