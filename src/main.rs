@@ -3,6 +3,8 @@
 
 mod app;
 mod images;
+#[cfg(target_os = "macos")]
+mod macos;
 mod mermaid;
 mod session;
 mod source;
@@ -31,6 +33,8 @@ fn install_dock_icon() {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    #[cfg(target_os = "macos")]
+    macos::use_bundle_executable()?;
     ensure!(
         cli.files.iter().filter(|p| p.as_os_str() == "-").count() <= 1,
         "stdin (-) can only be opened once"
@@ -70,9 +74,15 @@ fn main() -> Result<()> {
         }
     }
     let (open_tx, open_rx) = async_channel::unbounded();
+    #[cfg(target_os = "macos")]
+    let native_quit = macos::install_quit_handler()?;
     let application = gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
-        .with_quit_mode(QuitMode::LastWindowClosed);
+        .with_quit_mode(if cfg!(target_os = "macos") {
+            QuitMode::Explicit
+        } else {
+            QuitMode::LastWindowClosed
+        });
     application.on_open_urls(move |urls| {
         let _ = open_tx.try_send(urls);
     });
@@ -105,6 +115,16 @@ fn main() -> Result<()> {
             ]),
             Menu::new("Window").items([MenuItem::action("Next Document", app::NextDocument)]),
         ]);
+        #[cfg(target_os = "macos")]
+        {
+            macos::start_updater(cx);
+            cx.spawn(async move |cx| {
+                while native_quit.recv().await.is_ok() {
+                    cx.update(session::quit);
+                }
+            })
+            .detach();
+        }
         for doc in documents {
             if let Err(error) = session::open(doc, cli.clone(), cx) {
                 eprintln!("ditka: cannot open window: {error:#}");

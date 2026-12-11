@@ -43,6 +43,12 @@ Open more documents with **⌘O** (multiple selection supported), **File → Ope
 
 `:e /path/to/file.md` still replaces the current document and requires saving changes first. `:new` opens an empty window, and `:new <path>` is an alias for `:open <path>`. Relative paths resolve beside the current document; spaces in paths are supported. The macOS bundle accepts Markdown files through Finder's **Open With** and file-open events; it does not change your default Markdown application. Opening the bundle by itself shows the welcome page. Linux and Windows have not been validated.
 
+## Check for updates on macOS
+
+In a Ditka release installed from GitHub, choose **Ditka → Check for Updates…** to check for the latest stable release. If an update is available, the dialog shows its version and opens the GitHub release page. Quit Ditka before replacing the app in Applications. The existing command-line symlink still works if you keep Ditka in the same location.
+
+Ditka checks about once a day while it runs. To turn this off, deselect **Ditka → Automatically Check for Updates**. Manual checks are still available.
+
 ## Finder Quick Look
 
 The macOS app bundle includes a Quick Look extension. Build it with `./scripts/package-macos.sh`, copy `target/Ditka.app` to your Applications folder, and open it once. In Finder, select an `.md`, `.markdown`, or `.mdown` file and press **Space**. If macOS has not enabled it automatically, enable **Ditka Quick Look** in **System Settings → General → Login Items & Extensions → Quick Look**. Installing only the CLI with `cargo install` does not install the extension.

@@ -147,11 +147,18 @@ pub fn finish_close(window: &mut Window, cx: &mut App) {
     window.remove_window();
     if cx.global::<Session>().quitting {
         cx.defer(continue_quit);
+    } else {
+        #[cfg(target_os = "macos")]
+        if cx.global::<Session>().windows.is_empty() {
+            cx.quit();
+        }
     }
 }
 
 pub fn cancel_quit(cx: &mut App) {
     cx.update_global::<Session, _>(|session, _| session.quitting = false);
+    #[cfg(target_os = "macos")]
+    crate::macos::reply_to_quit(cx, false);
 }
 
 pub fn quit(cx: &mut App) {
@@ -168,13 +175,21 @@ fn continue_quit(cx: &mut App) {
     }
     let entry = cx.global::<Session>().windows.last().cloned();
     if let Some(entry) = entry {
-        let _ = entry.handle.update(cx, |_, window, cx| {
+        let close = entry.handle.update(cx, |_, window, cx| {
             window.activate_window();
             entry
                 .view
                 .update(cx, |view, cx| view.close(&Close, window, cx))
         });
+        if !matches!(close, Ok(Ok(()))) {
+            cancel_quit(cx);
+        }
     } else {
+        cx.update_global::<Session, _>(|session, _| session.quitting = false);
+        #[cfg(target_os = "macos")]
+        if crate::macos::reply_to_quit(cx, true) {
+            return;
+        }
         cx.quit();
     }
 }

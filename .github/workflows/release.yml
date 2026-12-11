@@ -75,7 +75,12 @@ jobs:
         env:
           DITKA_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           DITKA_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
-        run: ./scripts/release-macos.sh
+          DITKA_SPARKLE_PUBLIC_KEY: ${{ vars.DITKA_SPARKLE_PUBLIC_KEY }}
+          DITKA_SPARKLE_PRIVATE_KEY: ${{ secrets.DITKA_SPARKLE_PRIVATE_KEY }}
+        run: |
+          set -eu
+          : "${DITKA_SPARKLE_PRIVATE_KEY:?Missing release environment secret DITKA_SPARKLE_PRIVATE_KEY}"
+          ./scripts/release-macos.sh
       - name: Remove temporary signing material
         if: always()
         run: |
