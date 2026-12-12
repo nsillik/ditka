@@ -29,6 +29,19 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
+fn read_destination(path: &Path) -> Result<Option<Vec<u8>>> {
+    // An existing link was resolved at open. Inspect the stored path itself
+    // before reading so a replacement link cannot pass the byte comparison.
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => read_optional(path),
+        Ok(_) => {
+            bail!("File type changed on disk. Save As to keep your edits, or reopen the file.")
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("Cannot inspect {}", path.display())),
+    }
+}
+
 fn decode(bytes: &[u8]) -> Result<(String, bool, bool)> {
     let raw = std::str::from_utf8(bytes).context("Markdown must be UTF-8")?;
     let bom = raw.starts_with('\u{feff}');
@@ -86,7 +99,7 @@ impl Document {
 
     pub fn disk_changed(&self) -> Result<bool> {
         match &self.path {
-            Some(path) => Ok(read_optional(path)? != self.disk),
+            Some(path) => Ok(read_destination(path)? != self.disk),
             None => Ok(false),
         }
     }
@@ -138,7 +151,7 @@ impl Document {
             .as_ref()
             .context("This document has no file to reload")?;
         let disk =
-            read_optional(path)?.context("File was removed; your buffer is still available")?;
+            read_destination(path)?.context("File was removed; your buffer is still available")?;
         let (text, crlf, bom) = decode(&disk)?;
         self.baseline_text.clone_from(&text);
         self.text = text;
@@ -235,6 +248,50 @@ mod tests {
         let path = dir.path().join("note.md");
         fs::write(&path, [0xff]).unwrap();
         assert!(Document::open(&path).is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn save_refuses_replacement_symlink_with_identical_bytes() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.md");
+        let target = dir.path().join("target.md");
+        fs::write(&path, "original").unwrap();
+        fs::write(&target, "original").unwrap();
+        let mut doc = Document::open(&path).unwrap();
+        doc.text = "edited".into();
+        fs::remove_file(&path).unwrap();
+        symlink(&target, &path).unwrap();
+
+        let error = doc.save().unwrap_err();
+        assert!(error.to_string().contains("File type changed on disk"));
+        assert_eq!(fs::read_link(&path).unwrap(), target);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+        assert_eq!(doc.text, "edited");
+        assert!(doc.dirty());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn reload_refuses_replacement_symlink() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.md");
+        let target = dir.path().join("target.md");
+        fs::write(&path, "original").unwrap();
+        fs::write(&target, "replacement").unwrap();
+        let mut doc = Document::open(&path).unwrap();
+        doc.text = "edited".into();
+        fs::remove_file(&path).unwrap();
+        symlink(&target, &path).unwrap();
+
+        let error = doc.reload().unwrap_err();
+        assert!(error.to_string().contains("File type changed on disk"));
+        assert_eq!(doc.text, "edited");
+        assert!(doc.dirty());
+
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "original").unwrap();
+        assert!(!doc.disk_changed().unwrap());
     }
     #[cfg(unix)]
     #[test]
