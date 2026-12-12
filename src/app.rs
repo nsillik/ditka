@@ -1208,6 +1208,9 @@ impl Ditka {
 
     fn guard_comment_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.comment_draft.is_some() && !self.comment_input.read(cx).value().trim().is_empty() {
+            if self.mode == Mode::Edit {
+                self.read(&Read, window, cx);
+            }
             self.mode = Mode::Comment;
             self.notice = Some("Post or discard your comment draft first".into());
             self.comment_input
@@ -2324,6 +2327,66 @@ mod tests {
         });
         cx.simulate_keystrokes("cmd-enter");
         cx.update(|_, cx| assert_eq!(view.read(cx).comments.entries.len(), 1));
+    }
+
+    #[gpui_kit::test]
+    fn closing_from_source_restores_draft_with_updated_reader_and_export(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt;
+
+        let (view, mut cx) = setup(cx, false);
+        let original = "# Hello\n\nA quiet world.\n";
+        let added_line = "Introduction\n";
+        let edited = format!("{added_line}{original}");
+        settle_frames(&mut cx);
+        cx.update(|_, cx| {
+            view.read(cx)
+                .reader
+                .clone()
+                .update(cx, |reader, cx| reader.select_all(cx));
+        });
+        cx.simulate_keystrokes("m c n o t e escape i");
+        settle_frames(&mut cx);
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(added_line.into()))
+        });
+        cx.simulate_keystrokes("ctrl-a cmd-v");
+        cx.update(|_, cx| {
+            let app = view.read(cx);
+            assert!(app.mode == Mode::Edit);
+            assert_eq!(source::text(app.editor.as_ref().unwrap().read(cx)), edited);
+        });
+
+        cx.simulate_keystrokes("cmd-w");
+        settle_frames(&mut cx);
+        cx.update(|window, cx| {
+            let app = view.read(cx);
+            assert!(app.mode == Mode::Comment);
+            assert!(window.try_find("comments-panel").is_some());
+            let snapshot = app.reader.read(cx).rendered_text();
+            assert_eq!(snapshot.source(), edited);
+            assert!(snapshot.as_str().starts_with("Introduction"));
+            assert_eq!(app.doc.text, edited);
+            assert!(app.modified);
+            assert_eq!(app.comment_draft.as_ref().unwrap().quote, original);
+            assert_eq!(app.comment_input.read(cx).value().as_str(), "note");
+        });
+        cx.simulate_keystrokes("cmd-enter cmd-shift-c");
+        cx.update(|_, cx| {
+            let app = view.read(cx);
+            assert!(app.comment_draft.is_none());
+            assert_eq!(app.comments.entries[0].body, "note");
+            let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+            assert!(copied.contains("## 1. lines 2–4\n"));
+        });
+
+        cx.simulate_keystrokes("escape i cmd-z escape");
+        settle_frames(&mut cx);
+        cx.update(|_, cx| {
+            let app = view.read(cx);
+            assert_eq!(app.reader.read(cx).rendered_text().source(), original);
+            assert_eq!(app.doc.text, original);
+            assert!(!app.modified);
+        });
     }
 
     #[gpui_kit::test]
