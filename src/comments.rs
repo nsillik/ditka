@@ -11,6 +11,41 @@ use std::{
     path::{Path, PathBuf},
 };
 
+fn overlapping_match_starts(source: &str, quote: &str) -> impl Iterator<Item = usize> {
+    debug_assert!(!quote.is_empty());
+    let quote = quote.as_bytes();
+    // KMP keeps the longest matching prefix at each fallback so dense overlaps
+    // never require rescanning the source.
+    let mut fallback = vec![0; quote.len()];
+    let mut matched = 0;
+    for index in 1..quote.len() {
+        while matched > 0 && quote[index] != quote[matched] {
+            matched = fallback[matched - 1];
+        }
+        if quote[index] == quote[matched] {
+            matched += 1;
+        }
+        fallback[index] = matched;
+    }
+
+    let mut matched = 0;
+    source.bytes().enumerate().filter_map(move |(index, byte)| {
+        while matched > 0 && byte != quote[matched] {
+            matched = fallback[matched - 1];
+        }
+        if byte == quote[matched] {
+            matched += 1;
+        }
+        if matched == quote.len() {
+            matched = fallback[matched - 1];
+            // A full UTF-8 quote starts and ends on character boundaries.
+            Some(index + 1 - quote.len())
+        } else {
+            None
+        }
+    })
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Anchor {
     pub start: usize,
@@ -31,7 +66,7 @@ impl Anchor {
             start: range.start,
             quote: quote.into(),
             excerpt,
-            occurrences: source.matches(quote).count(),
+            occurrences: overlapping_match_starts(source, quote).count(),
             prefix: source[..range.start]
                 .chars()
                 .rev()
@@ -50,9 +85,8 @@ impl Anchor {
         if self.quote.is_empty() {
             return None;
         }
-        let candidates: Vec<_> = source
-            .match_indices(&self.quote)
-            .map(|(start, _)| {
+        let mut candidates = overlapping_match_starts(source, &self.quote)
+            .map(|start| {
                 let end = start + self.quote.len();
                 let before = source[..start]
                     .chars()
@@ -67,16 +101,24 @@ impl Anchor {
                     .count();
                 (start..end, before + after)
             })
-            .collect();
+            .peekable();
+        let (mut best, mut best_score) = candidates.next()?;
+        if self.occurrences == 1 && candidates.peek().is_none() {
+            return Some(best);
+        }
+        let mut tied = false;
+        for (range, score) in candidates {
+            if score > best_score {
+                best = range;
+                best_score = score;
+                tied = false;
+            } else if score == best_score {
+                tied = true;
+            }
+        }
         let minimum_context =
             (self.prefix.chars().count() + self.suffix.chars().count()).clamp(1, 8);
-        if candidates.len() == 1 && (self.occurrences == 1 || candidates[0].1 >= minimum_context) {
-            return Some(candidates[0].0.clone());
-        }
-        let best = candidates.iter().map(|(_, score)| *score).max()?;
-        let mut matches = candidates.into_iter().filter(|(_, score)| *score == best);
-        let first = matches.next()?;
-        (best >= minimum_context && matches.next().is_none()).then_some(first.0)
+        (best_score >= minimum_context && !tied).then_some(best)
     }
 }
 
@@ -248,6 +290,47 @@ impl Comments {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn anchors_resolve_each_overlapping_quote_in_place() {
+        let first = Anchor::new("banana", 1..4, "ana".into()).unwrap();
+        let second = Anchor::new("banana", 3..6, "ana".into()).unwrap();
+        assert_eq!(first.resolve("banana"), Some(1..4));
+        assert_eq!(second.resolve("banana"), Some(3..6));
+        assert_eq!(first.resolve("ana"), None);
+        assert_eq!(second.resolve("ana"), None);
+
+        let legacy = Anchor {
+            occurrences: 1,
+            ..second
+        };
+        assert_eq!(legacy.resolve("banana"), Some(3..6));
+    }
+
+    #[test]
+    fn anchors_follow_insertions_before_overlapping_unicode_quotes() {
+        let text = "ééé";
+        let introduction = "# New introduction\n";
+        let changed = format!("{introduction}{text}");
+        for range in [0..4, 2..6] {
+            let anchor = Anchor::new(text, range.clone(), "éé".into()).unwrap();
+            assert_eq!(anchor.resolve(text), Some(range.clone()));
+            let offset = introduction.len();
+            assert_eq!(
+                anchor.resolve(&changed),
+                Some(range.start + offset..range.end + offset)
+            );
+        }
+    }
+
+    #[test]
+    fn anchors_leave_equally_scored_overlapping_quotes_unattached() {
+        let text = "a".repeat(99);
+        let anchor = Anchor::new(&text, 48..51, "aaa".into()).unwrap();
+        assert_eq!(anchor.resolve(&text), Some(48..51));
+        // The insertion gives two overlapping matches 48 context characters on each side.
+        assert_eq!(anchor.resolve(&format!("a{text}")), None);
+    }
+
     #[test]
     fn anchors_follow_insertions_and_disambiguate_repeated_unicode() {
         let text = "First café.\n\nSecond café.";
