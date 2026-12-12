@@ -254,6 +254,8 @@ pub struct Ditka {
     pending_reader_anchor: Option<(usize, Option<ListOffset>)>,
     transition: u64,
     comments: Comments,
+    #[cfg(all(test, feature = "ui-tests"))]
+    copy_comments_for_save: fn(&mut Comments, &std::path::Path) -> anyhow::Result<()>,
     comment_input: Entity<TextareaState>,
     comment_draft: Option<Anchor>,
     comment_edit_id: Option<u64>,
@@ -450,6 +452,8 @@ impl Ditka {
             pending_reader_anchor: None,
             transition: 0,
             comments,
+            #[cfg(all(test, feature = "ui-tests"))]
+            copy_comments_for_save: Comments::copy_to,
             comment_input,
             comment_draft: None,
             comment_edit_id: None,
@@ -776,11 +780,14 @@ impl Ditka {
 
     fn save_to_current_path(&mut self, cx: &mut Context<Self>) -> bool {
         self.sync_editor(cx);
+        #[cfg(not(all(test, feature = "ui-tests")))]
+        let copy_comments = Comments::copy_to;
+        #[cfg(all(test, feature = "ui-tests"))]
+        let copy_comments = self.copy_comments_for_save;
         let result = self.doc.save().and_then(|()| {
             self.modified = false;
             self.external_change = false;
-            self.comments
-                .copy_to(self.doc.path.as_deref().unwrap())
+            copy_comments(&mut self.comments, self.doc.path.as_deref().unwrap())
                 .map_err(|error| anyhow::anyhow!("Document saved; comments not saved: {error}"))
         });
         cx.notify();
@@ -1037,12 +1044,17 @@ impl Ditka {
                 if self.guard_comment_draft(window, cx) {
                     return;
                 }
-                self.close_after_save = true;
-                self.save(&Save, window, cx);
-                if !self.modified && self.doc.path.is_some() {
+                if self.readonly {
+                    if self.doc.path.is_some() {
+                        self.close(&Close, window, cx);
+                    }
+                } else if self.doc.path.is_none() {
+                    self.close_after_save = true;
+                    self.save_as(&SaveAs, window, cx);
+                } else if self.save_to_current_path(cx) {
                     crate::session::finish_close(window, cx);
-                } else if self.doc.path.is_some() {
-                    self.close_after_save = false;
+                } else {
+                    crate::session::cancel_quit(cx);
                 }
             }
             "q!" => crate::session::finish_close(window, cx),
@@ -2424,6 +2436,113 @@ mod tests {
             assert!(app.modified);
             assert!(app.notice.as_deref().unwrap().contains("changed on disk"));
         });
+    }
+
+    #[gpui_kit::test]
+    fn write_quit_keeps_clean_buffer_open_on_save_conflict(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.md");
+        let (view, mut window_cx) = setup(cx, false);
+        window_cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.doc = Document::open(&path).unwrap();
+                app.refresh_document(window, cx);
+            })
+        });
+        std::fs::write(&path, "External content").unwrap();
+
+        for keys in [": w q enter", ": x enter"] {
+            window_cx.simulate_keystrokes(keys);
+            cx.update(|cx| assert_eq!(cx.windows().len(), 1, "{keys}"));
+            window_cx.update(|_, cx| {
+                let app = view.read(cx);
+                assert!(!app.modified);
+                assert!(app.notice.as_deref().unwrap().contains("changed on disk"));
+            });
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "External content");
+        }
+
+        window_cx.simulate_keystrokes(": e enter i ctrl-e x escape : w q enter");
+        cx.update(|cx| assert!(cx.windows().is_empty()));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "External contentx");
+    }
+
+    #[gpui_kit::test]
+    fn write_quit_keeps_comments_in_memory_when_migration_fails(cx: &mut TestAppContext) {
+        use super::{Anchor, Annotation};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.md");
+        let markdown = "# Hello\n\nA quiet world.\n";
+        std::fs::write(&path, markdown).unwrap();
+        let (view, mut window_cx) = setup(cx, false);
+        window_cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.comments
+                    .commit(vec![Annotation {
+                        id: 1,
+                        anchor: Anchor::new(markdown, 2..7, "Hello".into()).unwrap(),
+                        body: "In-memory comment".into(),
+                    }])
+                    .unwrap();
+                // The Markdown already has a path, but its comments still need to migrate.
+                app.doc = Document::open(&path).unwrap();
+                app.copy_comments_for_save = |_, _| anyhow::bail!("Comment store is unavailable");
+                app.refresh_document(window, cx);
+            })
+        });
+
+        for keys in [": w q enter", ": x enter"] {
+            window_cx.simulate_keystrokes(keys);
+            cx.update(|cx| assert_eq!(cx.windows().len(), 1, "{keys}"));
+            window_cx.update(|_, cx| {
+                let app = view.read(cx);
+                assert!(!app.modified);
+                assert_eq!(
+                    app.notice.as_deref(),
+                    Some("Document saved; comments not saved: Comment store is unavailable")
+                );
+                assert!(app.comments.unsaved());
+                assert_eq!(app.comments.entries[0].body, "In-memory comment");
+            });
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), markdown);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn write_quit_cancellation_clears_deferred_close(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.md");
+        let (view, mut window_cx) = setup(cx, false);
+        window_cx.simulate_keystrokes("i ctrl-e x escape");
+
+        for keys in [": w q enter", ": x enter"] {
+            window_cx.simulate_keystrokes(keys);
+            assert!(window_cx.did_prompt_for_new_path());
+            window_cx.update(|_, cx| assert!(view.read(cx).close_after_save));
+            window_cx.simulate_new_path_selection(|_| None);
+            window_cx.run_until_parked();
+            cx.update(|cx| assert_eq!(cx.windows().len(), 1, "{keys}"));
+            window_cx.update(|_, cx| {
+                let app = view.read(cx);
+                assert!(!app.close_after_save);
+                assert!(app.doc.path.is_none());
+                assert!(app.modified);
+                assert!(app.doc.text.starts_with("# Hellox\n"));
+            });
+        }
+
+        window_cx.simulate_keystrokes(": w enter");
+        window_cx.simulate_new_path_selection(|_| Some(path.clone()));
+        window_cx.run_until_parked();
+        cx.update(|cx| assert_eq!(cx.windows().len(), 1));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# Hellox\n\nA quiet world.\n"
+        );
+
+        window_cx.simulate_keystrokes(": x enter");
+        cx.update(|cx| assert!(cx.windows().is_empty()));
     }
 
     #[gpui_kit::test]
