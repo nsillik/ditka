@@ -5,7 +5,7 @@
 use crate::app::{Close, Ditka};
 use ditka::{cli::Cli, document::Document};
 use gpui_kit::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
 pub struct DocumentWindow {
@@ -36,22 +36,46 @@ pub fn register(window: &Window, view: WeakEntity<Ditka>, options: &Cli, cx: &mu
     });
 }
 
+pub fn window_for_path(
+    canonical_path: &Path,
+    exclude: Option<WindowId>,
+    cx: &App,
+) -> Option<(AnyWindowHandle, Entity<Ditka>)> {
+    cx.try_global::<Session>()?
+        .windows
+        .iter()
+        .filter(|entry| Some(entry.handle.window_id()) != exclude)
+        .find_map(|entry| {
+            let view = entry.view.upgrade()?;
+            (view.read(cx).document_path() == Some(canonical_path)).then_some((entry.handle, view))
+        })
+}
+
+pub fn check_save_as_destination(
+    canonical_path: &Path,
+    current: WindowId,
+    cx: &App,
+) -> anyhow::Result<()> {
+    if window_for_path(canonical_path, Some(current), cx).is_some() {
+        anyhow::bail!("That file is already open in another window. Choose a new name.");
+    }
+    Ok(())
+}
+
+pub fn activate_window(handle: AnyWindowHandle, cx: &mut App) -> anyhow::Result<()> {
+    handle.update(cx, |_, window, cx| {
+        window.activate_window();
+        cx.activate(true);
+    })
+}
+
 pub fn open(doc: Document, options: Cli, cx: &mut App) -> anyhow::Result<Entity<Ditka>> {
     // Canonical paths reuse the existing window, including any unsaved edits.
     if let Some(path) = &doc.path
-        && let Some(session) = cx.try_global::<Session>()
+        && let Some((handle, view)) = window_for_path(path, None, cx)
     {
-        let existing = session.windows.iter().find_map(|entry| {
-            let view = entry.view.upgrade()?;
-            (view.read(cx).document_path() == Some(path.as_path())).then_some((entry.handle, view))
-        });
-        if let Some((handle, view)) = existing {
-            handle.update(cx, |_, window, cx| {
-                window.activate_window();
-                cx.activate(true);
-            })?;
-            return Ok(view);
-        }
+        activate_window(handle, cx)?;
+        return Ok(view);
     }
     let count = cx
         .try_global::<Session>()
@@ -72,10 +96,7 @@ pub fn open(doc: Document, options: Cli, cx: &mut App) -> anyhow::Result<Entity<
     let (handle, view) = gpui_kit::open_window(options_window, cx, |window, cx| {
         cx.new(|cx| Ditka::new(doc, options, window, cx))
     })?;
-    handle.update(cx, |_, window, cx| {
-        window.activate_window();
-        cx.activate(true);
-    })?;
+    activate_window(handle, cx)?;
     Ok(view)
 }
 

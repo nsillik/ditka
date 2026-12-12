@@ -53,15 +53,19 @@ fn decode(bytes: &[u8]) -> Result<(String, bool, bool)> {
 }
 
 impl Document {
-    pub fn open(path: &Path) -> Result<Self> {
+    pub fn canonical_path(path: &Path) -> Result<PathBuf> {
         // Resolve symlinks before using atomic rename, preserving the link itself.
-        let path = if path.exists() {
-            fs::canonicalize(path)?
+        if path.exists() {
+            Ok(fs::canonicalize(path)?)
         } else {
             let absolute = std::path::absolute(path)?;
             let parent = fs::canonicalize(absolute.parent().context("Missing parent directory")?)?;
-            parent.join(absolute.file_name().context("Missing file name")?)
-        };
+            Ok(parent.join(absolute.file_name().context("Missing file name")?))
+        }
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        let path = Self::canonical_path(path)?;
         let disk = read_optional(&path)?;
         let (text, crlf, bom) = decode(disk.as_deref().unwrap_or_default())?;
         let title = path

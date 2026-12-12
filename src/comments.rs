@@ -2,11 +2,11 @@
 // Copyright (c) 2026 Ditka contributors
 
 //! Private, per-document annotations. Markdown files are never modified here.
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs,
+    fs::{self, TryLockError},
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -173,19 +173,44 @@ impl Comments {
             bail!("{error}");
         }
         if let Some(path) = &self.path {
-            if read_optional(path)? != self.baseline {
-                bail!(
-                    "Comments changed in another window. Reopen the document before adding more; your draft is kept."
-                );
-            }
-            let bytes = serde_json::to_vec_pretty(&File {
-                version: 1,
-                document: self.document.clone().unwrap(),
-                comments: entries.clone(),
-            })?;
             fs::create_dir_all(path.parent().unwrap())?;
-            crate::document::atomic_write(path, &bytes, self.baseline.is_some())?;
-            self.baseline = Some(bytes);
+            // Atomic replacement changes the JSON file's identity. Keep a sibling
+            // file in place so all writers lock the same file across commits.
+            let lock = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path.with_extension("lock"))
+                .context("Cannot open comment lock")?;
+            match lock.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => {
+                    bail!(
+                        "Another window is saving comments. Try again in a moment. Your draft is kept."
+                    );
+                }
+                Err(TryLockError::Error(error)) => {
+                    return Err(error).context("Cannot lock comments");
+                }
+            }
+
+            let saved = (|| -> Result<_> {
+                if read_optional(path)? != self.baseline {
+                    bail!(
+                        "Comments changed in another window. Reopen the document before adding more; your draft is kept."
+                    );
+                }
+                let bytes = serde_json::to_vec_pretty(&File {
+                    version: 1,
+                    document: self.document.clone().unwrap(),
+                    comments: entries.clone(),
+                })?;
+                crate::document::atomic_write(path, &bytes, self.baseline.is_some())?;
+                Ok(bytes)
+            })();
+            // Release even if a spawning child briefly inherited the file handle.
+            let _ = lock.unlock();
+            self.baseline = Some(saved?);
         }
         self.entries = entries;
         Ok(())
@@ -336,6 +361,124 @@ mod tests {
         assert!(Comments::load_in(Some(&doc), &root).entries.is_empty());
         a.commit(previous).unwrap();
         assert_eq!(Comments::load_in(Some(&doc), &root).entries.len(), 1);
+    }
+    #[test]
+    fn held_comment_lock_allows_retry_without_changing_the_store() {
+        use std::{sync::mpsc, thread, time::Duration};
+
+        let dir = tempfile::tempdir().unwrap();
+        let doc = dir.path().join("note.md");
+        let mut store = Comments::load_in(Some(&doc), dir.path());
+        store.commit(vec![]).unwrap();
+        let path = store.path.clone().unwrap();
+        let baseline = fs::read(&path).unwrap();
+        let draft = Comment {
+            id: 1,
+            anchor: Anchor::new("Hello", 0..5, "Hello".into()).unwrap(),
+            body: "Keep this draft".into(),
+        };
+
+        let held = fs::OpenOptions::new()
+            .write(true)
+            .open(path.with_extension("lock"))
+            .unwrap();
+        held.try_lock().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let attempt = thread::scope(|scope| {
+            scope.spawn(|| tx.send(store.commit(vec![draft.clone()])).unwrap());
+            let attempt = rx.recv_timeout(Duration::from_secs(5));
+            // Release even if a regression causes the writer to wait for the lock.
+            held.unlock().unwrap();
+            attempt
+        });
+        let error = attempt
+            .expect("commit waited for the held lock")
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Another window is saving comments. Try again in a moment. Your draft is kept."
+        );
+        assert!(store.entries.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), baseline);
+
+        store.commit(vec![draft]).unwrap();
+        let saved = Comments::load_in(Some(&doc), dir.path());
+        assert_eq!(saved.entries[0].body, "Keep this draft");
+    }
+    #[test]
+    fn concurrent_processes_refuse_lost_updates() {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            process::{Command, Stdio},
+        };
+
+        fn post(store: &mut Comments, body: &str) -> bool {
+            let entry = Comment {
+                id: 1,
+                anchor: Anchor::new("Hello", 0..5, "Hello".into()).unwrap(),
+                body: body.into(),
+            };
+            match store.commit(vec![entry]) {
+                Ok(()) => true,
+                Err(err) => {
+                    let message = err.to_string();
+                    assert!(
+                        message.starts_with("Comments changed in another window.")
+                            || message.starts_with("Another window is saving comments."),
+                        "{message}"
+                    );
+                    assert!(store.entries.is_empty());
+                    false
+                }
+            }
+        }
+
+        const CHILD_ROOT: &str = "DITKA_TEST_COMMENT_WRITER_ROOT";
+        if let Some(root) = std::env::var_os(CHILD_ROOT).map(PathBuf::from) {
+            let mut store = Comments::load_in(Some(&root.join("note.md")), &root);
+            eprintln!("ready");
+            std::io::stdin().read_exact(&mut [0]).unwrap();
+            eprintln!("{}", post(&mut store, "child"));
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let doc = root.join("note.md");
+        let mut store = Comments::load_in(Some(&doc), root);
+        store.commit(vec![]).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "comments::tests::concurrent_processes_refuse_lost_updates",
+                "--nocapture",
+            ])
+            .env(CHILD_ROOT, root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(child.stderr.take().unwrap());
+        let mut ready = String::new();
+        output.read_line(&mut ready).unwrap();
+        assert_eq!(ready.trim(), "ready");
+        // The child and parent both hold the baseline of the existing empty store.
+        child.stdin.take().unwrap().write_all(b"!").unwrap();
+        let parent_committed = post(&mut store, "parent");
+        let mut result = String::new();
+        output.read_to_string(&mut result).unwrap();
+        assert!(child.wait().unwrap().success(), "{result}");
+        let child_committed = result.trim().parse::<bool>().unwrap();
+
+        assert_ne!(parent_committed, child_committed);
+        let saved = Comments::load_in(Some(&doc), root);
+        assert_eq!(saved.entries.len(), 1);
+        assert_eq!(
+            saved.entries[0].body,
+            if parent_committed { "parent" } else { "child" }
+        );
+        assert!(store.path.unwrap().with_extension("lock").is_file());
     }
     #[test]
     fn corrupt_comment_files_are_never_overwritten() {
