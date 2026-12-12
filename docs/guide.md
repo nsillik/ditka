@@ -41,7 +41,7 @@ Open more documents with **⌘O** (multiple selection supported), **File → Ope
 
 **⌘W**, `q`, and the close button close only the current window. **⌘Q** checks each window before quitting; Cancel or an unfinished comment draft stops the quit. The process exits when its last window closes, preserving the foreground CLI/harness contract. Appearance is shared across windows in the same process.
 
-`:e /path/to/file.md` still replaces the current document and requires saving changes first. `:new` opens an empty window, and `:new <path>` is an alias for `:open <path>`. Relative paths resolve beside the current document; spaces in paths are supported. The macOS bundle accepts Markdown files through Finder's **Open With** and file-open events; it does not change your default Markdown application. Opening the bundle by itself shows the welcome page. Linux and Windows have not been validated.
+`:e /path/to/file.md` requires saving changes first. If the file is open in another window, Ditka switches to that window. Otherwise, it replaces the current document. `:new` opens an empty window, and `:new <path>` is an alias for `:open <path>`. Relative paths resolve beside the current document; spaces in paths are supported. The macOS bundle accepts Markdown files through Finder's **Open With** and file-open events; it does not change your default Markdown application. Opening the bundle by itself shows the welcome page. Linux and Windows have not been validated.
 
 ## Check for updates on macOS
 
