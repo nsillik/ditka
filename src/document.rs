@@ -2,14 +2,17 @@
 // Copyright (c) 2026 Ditka contributors
 
 use anyhow::{Context, Result, bail};
+use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};
 use std::{
+    borrow::Cow,
     fs,
     io::Write,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 /// The exact bytes last accepted from disk are the save conflict baseline.
-/// Text in memory uses LF; a file's original CRLF and UTF-8 BOM survive edits.
+/// Text in memory uses LF. Line terminators and the UTF-8 BOM are preserved on disk.
 #[derive(Debug)]
 pub struct Document {
     pub path: Option<PathBuf>,
@@ -102,33 +105,85 @@ impl Document {
                 "File changed on disk. Save As to keep both versions, or reload to discard your edits."
             );
         }
-        let mut bytes = Vec::new();
-        if self.bom {
-            bytes.extend_from_slice(b"\xef\xbb\xbf");
+        if self.disk.is_some() && !self.dirty() {
+            return Ok(());
         }
-        let text = if self.crlf {
-            self.text.replace('\n', "\r\n")
-        } else {
-            self.text.clone()
-        };
-        bytes.extend_from_slice(text.as_bytes());
+        let bytes = self.encode().into_owned();
         atomic_write(path, &bytes, self.disk.is_some())?;
         self.disk = Some(bytes);
         self.baseline_text.clone_from(&self.text);
         Ok(())
     }
 
+    fn encode(&self) -> Cow<'_, [u8]> {
+        if let Some(disk) = &self.disk
+            && !self.dirty()
+        {
+            return Cow::Borrowed(disk);
+        }
+        let mut bytes = Vec::with_capacity(self.text.len());
+        if self.bom {
+            bytes.extend_from_slice(b"\xef\xbb\xbf");
+        }
+        if self.crlf {
+            self.encode_crlf(&mut bytes);
+        } else {
+            bytes.extend_from_slice(self.text.as_bytes());
+        }
+        Cow::Owned(bytes)
+    }
+
+    fn encode_crlf(&self, bytes: &mut Vec<u8>) {
+        let lf_terminators = self
+            .disk
+            .as_deref()
+            .unwrap_or_default()
+            .split_inclusive(|&byte| byte == b'\n')
+            .map(|line| line.ends_with(b"\n") && !line.ends_with(b"\r\n"));
+        if !lf_terminators.clone().any(|lf| lf) {
+            bytes.extend_from_slice(self.text.replace('\n', "\r\n").as_bytes());
+            return;
+        }
+
+        let old_lf: Vec<_> = lf_terminators.collect();
+        let old_lines: Vec<_> = self.baseline_text.split_inclusive('\n').collect();
+        let new_lines: Vec<_> = self.text.split_inclusive('\n').collect();
+        let mut new_lf = vec![false; new_lines.len()];
+        // Preserve aligned terminators, including in one-for-one replacements.
+        // A deadline lets very large rewrites fall back to approximate alignment.
+        let deadline = Instant::now() + Duration::from_millis(100);
+        for op in
+            capture_diff_slices_deadline(Algorithm::Myers, &old_lines, &new_lines, Some(deadline))
+        {
+            let (tag, old, new) = op.as_tag_tuple();
+            if tag == DiffTag::Equal || (tag == DiffTag::Replace && old.len() == new.len()) {
+                new_lf[new].copy_from_slice(&old_lf[old]);
+            }
+        }
+        for (line, lf) in new_lines.into_iter().zip(new_lf) {
+            if let Some(body) = line.strip_suffix('\n')
+                && !lf
+            {
+                bytes.extend_from_slice(body.as_bytes());
+                bytes.extend_from_slice(b"\r\n");
+            } else {
+                bytes.extend_from_slice(line.as_bytes());
+            }
+        }
+    }
+
     /// Save As never silently replaces an existing file.
     pub fn save_as(&mut self, path: &Path) -> Result<()> {
-        let mut destination = Self::open(path)?;
+        let destination = Self::open(path)?;
         if destination.disk.is_some() {
             bail!("That file already exists. Choose a new name.");
         }
-        destination.text.clone_from(&self.text);
-        destination.crlf = self.crlf;
-        destination.bom = self.bom;
-        destination.save()?;
-        *self = destination;
+        let bytes = self.encode();
+        atomic_write(destination.path.as_deref().unwrap(), &bytes, false)?;
+        self.disk = Some(bytes.into_owned());
+        self.baseline_text.clone_from(&self.text);
+        self.path = destination.path;
+        self.title = destination.title;
         Ok(())
     }
 
@@ -182,6 +237,84 @@ mod tests {
         );
         assert!(!doc.dirty());
     }
+
+    #[test]
+    fn unchanged_mixed_save_preserves_bytes_and_checks_for_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.md");
+        let original = b"one\r\ntwo\nthree\n";
+        fs::write(&path, original).unwrap();
+        let mut doc = Document::open(&path).unwrap();
+        assert_eq!(doc.text, "one\ntwo\nthree\n");
+        doc.save().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        let external = b"one\r\ntwo\r\nthree\n";
+        fs::write(&path, external).unwrap();
+        assert!(doc.save().is_err());
+        assert_eq!(fs::read(&path).unwrap(), external);
+    }
+
+    #[test]
+    fn mixed_save_keeps_terminators_through_insertions_deletions_and_replacements() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.md");
+        fs::write(&path, "\u{feff}one\r\ntwo\nthree\r\nfour\nfive").unwrap();
+        let mut doc = Document::open(&path).unwrap();
+        doc.text = "inserted\none\ntwo\nfour\nfive".into();
+        doc.save().unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "\u{feff}inserted\r\none\r\ntwo\nfour\nfive"
+        );
+
+        doc.text = "two\n四\nfive".into();
+        doc.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "\u{feff}two\n四\nfive");
+        assert!(!doc.dirty());
+        assert!(!doc.disk_changed().unwrap());
+    }
+
+    #[test]
+    fn save_as_preserves_mixed_terminators_in_unchanged_and_edited_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.md");
+        let copy = dir.path().join("copy.md");
+        let edited = dir.path().join("edited.md");
+        let contents = "\u{feff}one\r\ntwo\nthree";
+        fs::write(&original, contents).unwrap();
+        let mut doc = Document::open(&original).unwrap();
+        doc.save_as(&copy).unwrap();
+        assert_eq!(fs::read_to_string(&copy).unwrap(), contents);
+
+        doc.text = "one\n二\nthree".into();
+        fs::write(&copy, "external edit").unwrap();
+        doc.save_as(&edited).unwrap();
+        assert_eq!(
+            fs::read_to_string(&edited).unwrap(),
+            "\u{feff}one\r\n二\nthree"
+        );
+        assert_eq!(fs::read_to_string(&original).unwrap(), contents);
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "external edit");
+        assert_eq!(doc.path, Some(fs::canonicalize(&edited).unwrap()));
+        assert!(!doc.dirty());
+        assert!(!doc.disk_changed().unwrap());
+    }
+
+    #[test]
+    fn saves_create_empty_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.md");
+        let mut doc = Document::open(&path).unwrap();
+        doc.save().unwrap();
+        assert!(fs::read(&path).unwrap().is_empty());
+
+        let path = dir.path().join("scratch.md");
+        let mut doc = Document::scratch(String::new(), "Untitled".into());
+        doc.save_as(&path).unwrap();
+        assert!(fs::read(&path).unwrap().is_empty());
+    }
+
     #[test]
     fn refuses_external_edit_and_deletion() {
         let dir = tempfile::tempdir().unwrap();
