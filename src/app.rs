@@ -822,7 +822,13 @@ impl Ditka {
                 match response {
                     Ok(Ok(Some(path))) => {
                         this.sync_editor(cx);
-                        match this.doc.save_as(&path) {
+                        let result = crate::session::check_save_as_destination(
+                            &path,
+                            window.window_handle().window_id(),
+                            cx,
+                        )
+                        .and_then(|()| this.doc.save_as(&path));
+                        match result {
                             Ok(()) => {
                                 this.modified = false;
                                 this.external_change = false;
@@ -969,20 +975,19 @@ impl Ditka {
             cx.notify();
             return;
         }
-        let path = PathBuf::from(path);
-        let path = if path.is_absolute() {
-            path
-        } else {
-            self.doc
-                .path
-                .as_ref()
-                .and_then(|p| p.parent())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
-                .join(path)
-        };
+        let path = self.resolve_path(path);
         match Document::open(&path) {
             Ok(doc) => {
+                let current = window.window_handle().window_id();
+                if let Some(path) = doc.path.as_deref()
+                    && let Some((handle, _)) =
+                        crate::session::window_for_path(path, Some(current), cx)
+                {
+                    if let Err(error) = crate::session::activate_window(handle, cx) {
+                        self.show_notice(error.to_string(), cx);
+                    }
+                    return;
+                }
                 self.comments = Comments::load(doc.path.as_deref());
                 self.comment_draft = None;
                 self.comment_selection = None;
@@ -2719,6 +2724,22 @@ mod tests {
             assert_eq!(app.doc.path, Some(std::fs::canonicalize(&path).unwrap()));
             assert!(app.mode == Mode::Read);
         });
+        std::fs::write(&path, "# Updated document").unwrap();
+        cx.simulate_keystrokes(":");
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.prompt.update(cx, |state, cx| {
+                    state.set_value("e another note.md", window, cx)
+                });
+            })
+        });
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| {
+            let app = view.read(cx);
+            assert_eq!(app.doc.text, "# Updated document");
+            assert_eq!(app.doc.path, Some(std::fs::canonicalize(&path).unwrap()));
+            assert_eq!(cx.global::<crate::session::Session>().windows.len(), 1);
+        });
         cx.simulate_keystrokes("i x escape");
         cx.update(|window, cx| {
             view.update(cx, |app, cx| {
@@ -2731,6 +2752,92 @@ mod tests {
             assert!(app.notice.as_deref().unwrap().contains("Unsaved changes"));
         });
     }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn replace_command_activates_existing_dirty_window_through_alias(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("original.md");
+        let alias = dir.path().join("alias.md");
+        std::fs::write(&path, "Original").unwrap();
+        std::os::unix::fs::symlink(&path, &alias).unwrap();
+
+        let (requester, mut request_cx) = setup(cx, false);
+        let (owner, entry) = request_cx.update(|_, cx| {
+            let owner = crate::session::open(
+                Document::open(&path).unwrap(),
+                crate::session::gui_options(cx),
+                cx,
+            )
+            .unwrap();
+            let entry = cx.global::<crate::session::Session>().windows[1].clone();
+            (owner, entry)
+        });
+        let mut owner_cx = VisualTestContext::from_window(entry.handle, &request_cx.cx);
+        owner_cx.simulate_keystrokes("i ctrl-e x escape");
+
+        for target in [&alias, &path] {
+            request_cx.update(|window, cx| {
+                window.activate_window();
+                assert_eq!(cx.active_window(), Some(window.window_handle()));
+            });
+            request_cx.simulate_keystrokes(":");
+            request_cx.update(|window, cx| {
+                requester.update(cx, |app, cx| {
+                    app.prompt.update(cx, |state, cx| {
+                        state.set_value(format!("e {}", target.display()), window, cx)
+                    });
+                })
+            });
+            request_cx.simulate_keystrokes("enter");
+            request_cx.run_until_parked();
+            request_cx.update(|_, cx| {
+                assert_eq!(cx.active_window(), Some(entry.handle));
+                assert_eq!(cx.global::<crate::session::Session>().windows.len(), 2);
+                assert!(requester.read(cx).doc.path.is_none());
+                assert_eq!(requester.read(cx).doc.text, "# Hello\n\nA quiet world.\n");
+                assert_eq!(owner.read(cx).doc.text, "Originalx");
+                assert!(owner.read(cx).modified);
+            });
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "Original");
+    }
+
+    #[gpui_kit::test]
+    fn save_as_rejects_missing_path_owned_by_another_window(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.md");
+        let (source, mut source_cx) = setup(cx, false);
+        let owner = source_cx.update(|_, cx| {
+            crate::session::open(
+                Document::open(&path).unwrap(),
+                crate::session::gui_options(cx),
+                cx,
+            )
+            .unwrap()
+        });
+
+        source_cx.simulate_keystrokes("i ctrl-e x escape cmd-shift-s");
+        assert!(source_cx.cx.did_prompt_for_new_path());
+        source_cx
+            .cx
+            .simulate_new_path_selection(|_| Some(path.clone()));
+        source_cx.run_until_parked();
+
+        source_cx.update(|_, cx| {
+            let source = source.read(cx);
+            assert!(source.doc.path.is_none());
+            assert!(source.modified);
+            assert_eq!(source.doc.text, "# Hellox\n\nA quiet world.\n");
+            assert!(source.notice.as_deref().unwrap().contains("already open"));
+            assert_eq!(
+                owner.read(cx).doc.path,
+                Some(Document::canonical_path(&path).unwrap())
+            );
+        });
+        assert!(!path.exists());
+    }
+
     fn settle_frames(cx: &mut VisualTestContext) {
         use gpui_kit::test::TestWindowExt;
         for _ in 0..4 {
