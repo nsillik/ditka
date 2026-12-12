@@ -815,7 +815,9 @@ impl Ditka {
                 match response {
                     Ok(Ok(Some(path))) => {
                         this.sync_editor(cx);
-                        match this.doc.save_as(&path) {
+                        match this.doc.save_as_with_preflight(&path, |destination| {
+                            this.comments.preflight_copy_to(destination)
+                        }) {
                             Ok(()) => {
                                 this.modified = false;
                                 this.external_change = false;
@@ -836,7 +838,7 @@ impl Ditka {
                                     crate::session::finish_close(window, cx);
                                 }
                             }
-                            Err(error) => this.notice = Some(error.to_string()),
+                            Err(error) => this.notice = Some(format!("{error:#}")),
                         }
                     }
                     Ok(Err(error)) => this.notice = Some(error.to_string()),
@@ -1110,6 +1112,11 @@ impl Ditka {
         if self.comment_draft.is_some() {
             return;
         }
+        if self.comments.migration_pending() {
+            self.notice = self.comments.error.clone();
+            cx.notify();
+            return;
+        }
         self.capture_comment_selection(cx);
         let Some(anchor) = self.comment_selection.clone() else {
             self.notice = Some("Highlight a passage, then press c to comment".into());
@@ -1212,7 +1219,11 @@ impl Ditka {
                 self.read(&Read, window, cx);
             }
             self.mode = Mode::Comment;
-            self.notice = Some("Post or discard your comment draft first".into());
+            self.notice = Some(if self.comments.migration_pending() {
+                "Retry saving the comments before posting your draft, or discard the draft".into()
+            } else {
+                "Post or discard your comment draft first".into()
+            });
             self.comment_input
                 .update(cx, |input, cx| input.focus(window, cx));
             self.highlight(false, cx);
@@ -1236,7 +1247,11 @@ impl Ditka {
     }
 
     fn clear_comments(&mut self, copy: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.readonly || self.comments.entries.is_empty() || self.comment_draft.is_some() {
+        if self.readonly
+            || self.comments.migration_pending()
+            || self.comments.entries.is_empty()
+            || self.comment_draft.is_some()
+        {
             return;
         }
         if copy {
@@ -1302,7 +1317,7 @@ impl Ditka {
     }
 
     fn edit_comment(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.readonly || self.comment_draft.is_some() {
+        if self.readonly || self.comments.migration_pending() || self.comment_draft.is_some() {
             return;
         }
         if let Some(comment) = self.comments.entries.iter().find(|c| c.id == id) {
@@ -1338,6 +1353,7 @@ impl Ditka {
         let p = Palette::new(self.dark);
         let source = self.reader.read(cx).rendered_text();
         let draft = self.comment_draft.is_some();
+        let can_write = !self.readonly && !self.comments.migration_pending();
         div()
             .id("comments-panel")
             .test_support()
@@ -1372,14 +1388,14 @@ impl Ditka {
                         )
                     }),
             )
-            .when(!self.comments.entries.is_empty() && !draft && !self.readonly, |d| d.child(
+            .when(!self.comments.entries.is_empty() && !draft && can_write, |d| d.child(
                 div().flex().justify_between().text_size(px(12.)).text_color(p.muted)
                     .child(div().id("clear-comments").test_support().cursor_pointer().child("Clear all")
                         .on_click(cx.listener(|this, _, window, cx| this.clear_comments(false, window, cx))))
                     .child(div().id("copy-clear-comments").test_support().cursor_pointer().text_color(p.accent).child("Copy & clear")
                         .on_click(cx.listener(|this, _, window, cx| this.clear_comments(true, window, cx))))
             ))
-            .when(self.cleared_comments.is_some(), |d| d.child(
+            .when(self.cleared_comments.is_some() && can_write, |d| d.child(
                 div().flex().justify_between().text_size(px(12.)).text_color(p.muted)
                     .child("Comments cleared")
                     .child(div().id("undo-clear-comments").test_support().cursor_pointer().text_color(p.accent).child("Undo")
@@ -1388,7 +1404,7 @@ impl Ditka {
             .when_some(self.comments.error.clone(), |d, error| {
                 d.child(div().text_color(p.accent).child(error))
             })
-            .when(!draft && !self.readonly, |d| {
+            .when(!draft && can_write, |d| {
                 d.child(
                     div()
                         .id("add-comment")
@@ -1435,7 +1451,7 @@ impl Ditka {
                                             this.cancel_comment(window, cx)
                                         })),
                                 )
-                                .child(
+                                .when(can_write, |d| d.child(
                                     div()
                                         .id("post-comment")
                                         .cursor_pointer()
@@ -1444,7 +1460,7 @@ impl Ditka {
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.post_comment(&PostComment, window, cx)
                                         })),
-                                ),
+                                )),
                         ),
                 )
             })
@@ -1457,7 +1473,7 @@ impl Ditka {
                     .flex()
                     .flex_col()
                     .gap(px(16.))
-                    .when(self.comments.entries.is_empty() && !draft, |d| {
+                    .when(self.comments.entries.is_empty() && !draft && can_write, |d| {
                         d.child(div().text_color(p.muted).child(
                             "Highlight a passage, then press c or click above. Copy your notes together for your agent.",
                         ))
@@ -1507,7 +1523,7 @@ impl Ditka {
                                     })),
                             )
                             .child(comment.body.clone())
-                            .when(!self.readonly && !draft, |d| {
+                            .when(can_write && !draft, |d| {
                                 d.child(
                                     div()
                                         .flex()
@@ -1542,7 +1558,9 @@ impl Ditka {
                 div()
                     .text_size(px(10.))
                     .text_color(p.muted)
-                    .child(if self.doc.path.is_none() {
+                    .child(if self.comments.migration_pending() {
+                        "Pending comments · ⌘⇧C copy all · Esc to read"
+                    } else if self.doc.path.is_none() {
                         "Save the document to keep comments · Esc to read"
                     } else {
                         "Saved privately · ⌘⇧C copy all · Esc to read"
@@ -2302,6 +2320,154 @@ mod tests {
                 assert!(!app.modified);
             })
         });
+    }
+
+    #[gpui_kit::test]
+    fn save_as_preflights_destination_comments_and_accepts_a_cleared_store(
+        cx: &mut TestAppContext,
+    ) {
+        use ditka::comments::Comments;
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().canonicalize().unwrap().join("a.md");
+        let b = dir.path().canonicalize().unwrap().join("b.md");
+        let root = dir.path().join("comments");
+        fs::write(&a, "# Hello").unwrap();
+        fs::write(&b, "# Hello").unwrap();
+        let entry = super::Annotation {
+            id: 1,
+            anchor: super::Anchor::new("# Hello", 2..7, "Hello".into()).unwrap(),
+            body: "Original note".into(),
+        };
+        let mut original = Comments::load_in(Some(&a), &root);
+        original.commit(vec![entry.clone()]).unwrap();
+        let mut destination = Comments::load_in(Some(&b), &root);
+        destination
+            .commit(vec![super::Annotation {
+                body: "Destination note".into(),
+                ..entry
+            }])
+            .unwrap();
+        fs::remove_file(&b).unwrap();
+
+        let (view, mut cx) = setup(cx, false);
+        cx.update(|_, cx| {
+            view.update(cx, |app, _| {
+                app.doc = Document::open(&a).unwrap();
+                app.comments = original;
+            })
+        });
+        cx.simulate_keystrokes("cmd-shift-s");
+        cx.simulate_new_path_selection(|_| Some(dir.path().join("b.md")));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let app = view.read(cx);
+            assert_eq!(app.doc.path.as_ref(), Some(&a));
+            assert!(
+                app.notice
+                    .as_deref()
+                    .unwrap()
+                    .contains("already has comments")
+            );
+        });
+        assert!(!b.exists());
+        assert_eq!(
+            Comments::load_in(Some(&a), &root).entries[0].body,
+            "Original note"
+        );
+        assert_eq!(
+            Comments::load_in(Some(&b), &root).entries[0].body,
+            "Destination note"
+        );
+
+        destination.commit(vec![]).unwrap();
+        cx.simulate_keystrokes("cmd-shift-s");
+        cx.simulate_new_path_selection(|_| Some(b.clone()));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |app, cx| {
+                assert_eq!(app.doc.path.as_ref(), Some(&b));
+                assert_eq!(app.comments.entries[0].body, "Original note");
+                app.delete_comment(1, cx);
+                assert!(app.comments.entries.is_empty());
+            })
+        });
+        assert_eq!(fs::read_to_string(&b).unwrap(), "# Hello");
+        assert_eq!(
+            Comments::load_in(Some(&a), &root).entries[0].body,
+            "Original note"
+        );
+        assert!(Comments::load_in(Some(&b), &root).entries.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn failed_save_as_comment_write_keeps_notes_until_close_save_can_retry(
+        cx: &mut TestAppContext,
+    ) {
+        use ditka::comments::Comments;
+        use std::{fs, os::unix::fs::symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("saved.md");
+        let root = dir.path().join("comments");
+        // The store appears absent when read, but creating its directory will fail.
+        symlink(dir.path().join("missing"), &root).unwrap();
+        let (view, mut cx) = setup(cx, false);
+        cx.update(|_, cx| {
+            view.update(cx, |app, _| {
+                app.comments = Comments::load_in(None, &root);
+                app.comments
+                    .commit(vec![super::Annotation {
+                        id: 1,
+                        anchor: super::Anchor::new(&app.doc.text, 2..7, "Hello".into()).unwrap(),
+                        body: "Unsaved note".into(),
+                    }])
+                    .unwrap();
+            })
+        });
+        cx.simulate_keystrokes("cmd-shift-s");
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "# Hello\n\nA quiet world.\n"
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |app, cx| {
+                assert_eq!(app.doc.path.as_ref(), Some(&path));
+                assert!(!app.modified);
+                assert!(
+                    app.notice
+                        .as_deref()
+                        .unwrap()
+                        .contains("comments not saved")
+                );
+                assert!(app.comments.migration_pending());
+                app.delete_comment(1, cx);
+                assert_eq!(app.comments.entries[0].body, "Unsaved note");
+            })
+        });
+
+        cx.simulate_keystrokes("cmd-w");
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Save");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(cx.windows().len(), 1);
+            assert!(view.read(cx).comments.unsaved());
+        });
+        fs::remove_file(&root).unwrap();
+        cx.simulate_keystrokes("cmd-w");
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Save");
+        cx.run_until_parked();
+        assert!(cx.cx.update(|cx| cx.windows().is_empty()));
+        assert_eq!(
+            Comments::load_in(Some(&path), &root).entries[0].body,
+            "Unsaved note"
+        );
     }
 
     #[gpui_kit::test]
