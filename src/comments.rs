@@ -96,9 +96,11 @@ struct File {
 
 pub struct Comments {
     pub entries: Vec<Comment>,
+    root: Option<PathBuf>,
     path: Option<PathBuf>,
     document: Option<PathBuf>,
     baseline: Option<Vec<u8>>,
+    migration_pending: bool,
     pub error: Option<String>,
 }
 
@@ -115,29 +117,32 @@ impl Comments {
         match crate::preferences::data_directory() {
             Ok(root) => Self::load_in(document, &root.join("comments")),
             Err(error) => Self {
-                entries: vec![],
-                path: None,
-                document: document.map(PathBuf::from),
-                baseline: None,
                 error: Some(error.to_string()),
+                ..Self::empty(document, None)
             },
         }
     }
 
-    fn load_in(document: Option<&Path>, root: &Path) -> Self {
-        let path = document.map(|p| {
+    fn empty(document: Option<&Path>, root: Option<PathBuf>) -> Self {
+        let path = document.zip(root.as_ref()).map(|(document, root)| {
             root.join(format!(
                 "{:x}.json",
-                Sha256::digest(p.as_os_str().as_encoded_bytes())
+                Sha256::digest(document.as_os_str().as_encoded_bytes())
             ))
         });
-        let mut store = Self {
+        Self {
             entries: vec![],
+            root,
             path,
             document: document.map(PathBuf::from),
             baseline: None,
+            migration_pending: false,
             error: None,
-        };
+        }
+    }
+
+    pub fn load_in(document: Option<&Path>, root: &Path) -> Self {
+        let mut store = Self::empty(document, Some(root.to_path_buf()));
         if let Some(path) = &store.path {
             let loaded = (|| -> Result<_> {
                 let bytes = read_optional(path)?;
@@ -211,23 +216,67 @@ impl Comments {
         Ok(())
     }
 
-    pub fn copy_to(&mut self, document: &Path) -> Result<()> {
-        if self.document.as_deref() == Some(document) {
+    fn copy_destination(&self, document: &Path) -> Result<Self> {
+        let destination = match &self.root {
+            Some(root) => Self::load_in(Some(document), root),
+            None => Self::load(Some(document)),
+        };
+        if !destination.entries.is_empty() {
+            bail!("Destination already has comments. Choose a different name.");
+        }
+        if !self.entries.is_empty()
+            && let Some(error) = &destination.error
+        {
+            bail!("{error}");
+        }
+        Ok(destination)
+    }
+
+    pub fn preflight_copy_to(&self, document: &Path) -> Result<()> {
+        if self.document.as_deref() == Some(document) && !self.migration_pending {
             return Ok(());
         }
-        let mut destination = Self::load(Some(document));
-        if !destination.entries.is_empty() {
-            bail!("Destination already has comments; existing comments were kept in this window.");
+        self.copy_destination(document).map(|_| ())
+    }
+
+    /// Bind to the saved document, retaining a write-blocked copy on failure.
+    pub fn copy_to(&mut self, document: &Path) -> Result<()> {
+        if self.document.as_deref() == Some(document) && !self.migration_pending {
+            return Ok(());
         }
-        if !self.entries.is_empty() {
-            destination.commit(self.entries.clone())?;
+        let result = (|| -> Result<Self> {
+            // Recheck after writing Markdown and commit against the destination baseline.
+            let mut destination = self.copy_destination(document)?;
+            if !self.entries.is_empty() {
+                destination.commit(self.entries.clone())?;
+            }
+            Ok(destination)
+        })();
+        match result {
+            Ok(destination) => {
+                *self = destination;
+                Ok(())
+            }
+            Err(error) => {
+                self.document = Some(document.to_path_buf());
+                self.path = None;
+                self.baseline = None;
+                self.migration_pending = true;
+                let message = format!(
+                    "Comments are kept in this window. Save to retry or use Save As with a different name. {error:#}"
+                );
+                self.error = Some(message.clone());
+                bail!("{message}");
+            }
         }
-        *self = destination;
-        Ok(())
+    }
+
+    pub fn migration_pending(&self) -> bool {
+        self.migration_pending
     }
 
     pub fn unsaved(&self) -> bool {
-        !self.entries.is_empty() && self.path.is_none()
+        self.migration_pending || (!self.entries.is_empty() && self.document.is_none())
     }
 
     pub fn export(&self, title: &str, source: &str) -> String {
@@ -441,5 +490,70 @@ mod tests {
         let mut store = Comments::load_in(Some(&doc), dir.path());
         assert!(store.commit(vec![]).is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), "bad json");
+    }
+
+    #[test]
+    fn copy_to_detaches_when_destination_gets_comments_after_preflight() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("comments");
+        let a = dir.path().join("a.md");
+        let b = dir.path().join("b.md");
+        let c = dir.path().join("c.md");
+        let entry = Comment {
+            id: 1,
+            anchor: Anchor::new("Hello", 0..5, "Hello".into()).unwrap(),
+            body: "Original comment".into(),
+        };
+        let mut source = Comments::load_in(Some(&a), &root);
+        source.commit(vec![entry.clone()]).unwrap();
+        let source_path = source.path.clone().unwrap();
+        let original = fs::read(&source_path).unwrap();
+        let mut destination = Comments::load_in(Some(&b), &root);
+        destination.commit(vec![]).unwrap();
+        source.preflight_copy_to(&b).unwrap();
+        destination
+            .commit(vec![Comment {
+                body: "Destination comment".into(),
+                ..entry
+            }])
+            .unwrap();
+        let destination_path = destination.path.unwrap();
+        let occupied = fs::read(&destination_path).unwrap();
+
+        assert!(source.copy_to(&b).is_err());
+        assert!(source.path.is_none());
+        assert!(source.unsaved());
+        assert!(source.commit(vec![]).is_err());
+        assert!(source.copy_to(&b).is_err());
+        assert_eq!(source.entries[0].body, "Original comment");
+        assert!(
+            source
+                .export("Test", "Hello")
+                .starts_with(&format!("# Comments on {}\n", b.display()))
+        );
+
+        source.preflight_copy_to(&c).unwrap();
+        source.copy_to(&c).unwrap();
+        assert!(!source.unsaved());
+        assert_eq!(
+            Comments::load_in(Some(&c), &root).entries[0].body,
+            "Original comment"
+        );
+        assert_eq!(fs::read(source_path).unwrap(), original);
+        assert_eq!(fs::read(destination_path).unwrap(), occupied);
+    }
+
+    #[test]
+    fn empty_source_can_change_paths_with_unavailable_comment_storage() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("not-a-directory");
+        fs::write(&root, "regular file").unwrap();
+        let doc = dir.path().join("note.md");
+        let mut comments = Comments::load_in(None, &root);
+        comments.preflight_copy_to(&doc).unwrap();
+        comments.copy_to(&doc).unwrap();
+        assert!(!comments.unsaved());
+        assert!(comments.commit(vec![]).is_err());
+        assert_eq!(fs::read_to_string(root).unwrap(), "regular file");
     }
 }

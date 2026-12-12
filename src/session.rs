@@ -51,9 +51,12 @@ pub fn window_for_path(
         })
 }
 
-pub fn check_save_as_destination(path: &Path, current: WindowId, cx: &App) -> anyhow::Result<()> {
-    let path = Document::canonical_path(path)?;
-    if window_for_path(&path, Some(current), cx).is_some() {
+pub fn check_save_as_destination(
+    canonical_path: &Path,
+    current: WindowId,
+    cx: &App,
+) -> anyhow::Result<()> {
+    if window_for_path(canonical_path, Some(current), cx).is_some() {
         anyhow::bail!("That file is already open in another window. Choose a new name.");
     }
     Ok(())

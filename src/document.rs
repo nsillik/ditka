@@ -191,12 +191,23 @@ impl Document {
 
     /// Save As never silently replaces an existing file.
     pub fn save_as(&mut self, path: &Path) -> Result<()> {
+        self.save_as_with_preflight(path, |_| Ok(()))
+    }
+
+    /// Check related data against the resolved destination before writing Markdown.
+    pub fn save_as_with_preflight(
+        &mut self,
+        path: &Path,
+        preflight: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
         let destination = Self::open(path)?;
         if destination.disk.is_some() {
             bail!("That file already exists. Choose a new name.");
         }
+        let path = destination.path.as_deref().unwrap();
+        preflight(path)?;
         let bytes = self.encode();
-        atomic_write(destination.path.as_deref().unwrap(), &bytes, false)?;
+        atomic_write(path, &bytes, false)?;
         self.disk = Some(bytes.into_owned());
         self.baseline_text.clone_from(&self.text);
         self.path = destination.path;
