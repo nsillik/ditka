@@ -11,6 +11,7 @@ use objc2_app_kit::{NSApplication, NSApplicationTerminateReply, NSMenuItem};
 use objc2_foundation::{NSBundle, NSObject, NSString};
 use std::cell::{Cell, OnceCell};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::Command;
 
 pub fn use_bundle_executable() -> Result<()> {
@@ -225,5 +226,106 @@ impl UpdaterMenu {
             _controller: controller,
             _preferences: preferences,
         })
+    }
+}
+
+#[derive(Debug)]
+pub enum InstallError {
+    Cancelled,
+    Authorization,
+    File(std::io::Error),
+}
+
+pub const CLI_SOURCE: &str = "/Applications/Ditka.app/Contents/MacOS/ditka";
+
+pub fn install_cli() -> Result<(), InstallError> {
+    install_link(Path::new("/usr/local/bin"), authorize_install)
+}
+
+fn install_link(
+    bin: &Path,
+    authorize: impl FnOnce() -> Result<(), InstallError>,
+) -> Result<(), InstallError> {
+    use std::{fs, io::ErrorKind, os::unix::fs::symlink};
+
+    let source = Path::new(CLI_SOURCE);
+    let link = bin.join("ditka");
+    let installed = || fs::read_link(&link).is_ok_and(|target| target == source);
+    let result = fs::create_dir_all(bin).and_then(|()| symlink(source, &link));
+    let Err(error) = result else { return Ok(()) };
+    if installed() {
+        return Ok(());
+    }
+    if error.kind() != ErrorKind::PermissionDenied
+        || !fs::symlink_metadata(&link).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    {
+        return Err(InstallError::File(error));
+    }
+
+    authorize()?;
+    if installed() {
+        Ok(())
+    } else {
+        Err(InstallError::Authorization)
+    }
+}
+
+fn authorize_install() -> Result<(), InstallError> {
+    // Only the fixed mkdir and non-replacing ln commands run as administrator.
+    let output = Command::new("/usr/bin/osascript")
+        .args(["-e", include_str!("../macos/install-cli.applescript")])
+        .output()
+        .map_err(|_| InstallError::Authorization)?;
+    if output.status.success() && output.stdout == b"cancelled\n" {
+        return Err(InstallError::Cancelled);
+    }
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(InstallError::Authorization)
+    }
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn installs_once_and_preserves_conflicts_without_authorization() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        let link = bin.join("ditka");
+        let install = || install_link(&bin, || panic!("unexpected authorization"));
+        install().unwrap();
+        install().unwrap();
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new(CLI_SOURCE));
+        fs::remove_file(&link).unwrap();
+        fs::write(&link, "existing").unwrap();
+        assert!(matches!(install(), Err(InstallError::File(_))));
+        assert_eq!(fs::read_to_string(link).unwrap(), "existing");
+    }
+
+    #[test]
+    fn protected_directory_allows_cancel_and_requires_verified_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path();
+        let permissions = fs::metadata(bin).unwrap().permissions();
+        fs::set_permissions(bin, fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(matches!(
+            install_link(bin, || Err(InstallError::Cancelled)),
+            Err(InstallError::Cancelled)
+        ));
+        assert!(matches!(
+            install_link(bin, || Ok(())),
+            Err(InstallError::Authorization)
+        ));
+        install_link(bin, || {
+            fs::set_permissions(bin, permissions).unwrap();
+            symlink(CLI_SOURCE, bin.join("ditka")).unwrap();
+            Ok(())
+        })
+        .unwrap();
     }
 }

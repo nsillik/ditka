@@ -64,62 +64,64 @@ gpui_kit::actions!(
 
 #[cfg(target_os = "macos")]
 fn install_command_line_tool(_: &InstallCommandLineTool, window: &mut Window, cx: &mut App) {
-    use std::{env, fs, io::ErrorKind, os::unix::fs::symlink, path::Path};
+    use std::{env, path::Path};
 
-    const TOOL: &str = "/Applications/Ditka.app/Contents/MacOS/ditka";
-    const BIN: &str = "/usr/local/bin";
-    const LINK: &str = "/usr/local/bin/ditka";
+    use crate::macos::{CLI_SOURCE, InstallError, install_cli};
     const COMMAND: &str = "sudo mkdir -p /usr/local/bin && sudo ln -s /Applications/Ditka.app/Contents/MacOS/ditka /usr/local/bin/";
 
-    let source = Path::new(TOOL);
+    let source = Path::new(CLI_SOURCE);
     if env::current_exe().as_deref().ok() != Some(source) {
-        window.prompt(
+        drop(window.prompt(
             PromptLevel::Warning,
             "Open Ditka from Applications",
             Some("Move Ditka.app to /Applications and open it there to install the command-line tool."),
             &["OK"],
             cx,
-        );
+        ));
         return;
     }
 
-    let result = fs::create_dir_all(BIN).and_then(|()| symlink(source, LINK));
-    let installed = result.is_ok() || fs::read_link(LINK).is_ok_and(|target| target == source);
-    if installed {
-        window.prompt(
-            PromptLevel::Info,
-            "Command-line tool installed",
-            Some("Run ditka --help in Terminal. Add /usr/local/bin to your PATH if needed."),
-            &["OK"],
-            cx,
-        );
-    } else if let Err(error) = result {
-        if error.kind() == ErrorKind::PermissionDenied && fs::symlink_metadata(LINK).is_err() {
-            let answer = window.prompt(
-                PromptLevel::Warning,
-                "Administrator access required",
-                Some("Copy the install command and run it in Terminal."),
-                &["Copy Command", "Cancel"],
-                cx,
-            );
-            cx.spawn(async move |cx| {
-                if answer.await == Ok(0) {
-                    cx.update(|cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(COMMAND.into()))
-                    });
-                }
-            })
-            .detach();
-        } else {
-            window.prompt(
-                PromptLevel::Warning,
-                "Could not install the command-line tool",
-                Some(&format!("{LINK}: {error}")),
-                &["OK"],
-                cx,
-            );
-        }
-    }
+    let install = cx.background_executor().spawn(async { install_cli() });
+    window
+        .spawn(cx, async move |cx| {
+            let result = install.await;
+            let offer_copy = matches!(result, Err(InstallError::Authorization));
+            let (level, title, detail): (_, _, String) = match result {
+                Ok(()) => (
+                    PromptLevel::Info,
+                    "Command-line tool installed",
+                    "Run ditka --help in Terminal. Add /usr/local/bin to your PATH if needed."
+                        .into(),
+                ),
+                Err(InstallError::Cancelled) => return,
+                Err(InstallError::Authorization) => (
+                    PromptLevel::Warning,
+                    "Could not install with administrator access",
+                    "You can copy the install command and run it in Terminal.".into(),
+                ),
+                Err(InstallError::File(error)) => (
+                    PromptLevel::Warning,
+                    "Could not install the command-line tool",
+                    format!("/usr/local/bin/ditka: {error}"),
+                ),
+            };
+            let buttons: &[&str] = if offer_copy {
+                &["Copy Command", "Cancel"]
+            } else {
+                &["OK"]
+            };
+            let answer =
+                cx.update(|window, cx| window.prompt(level, title, Some(&detail), buttons, cx));
+            if offer_copy
+                && let Ok(answer) = answer
+                && answer.await == Ok(0)
+            {
+                let _ = cx.update(|_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(COMMAND.into()))
+                });
+            }
+        })
+        .detach();
 }
 
 pub fn bind_keys(cx: &mut App) {
