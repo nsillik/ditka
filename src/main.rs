@@ -35,6 +35,11 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     #[cfg(target_os = "macos")]
     macos::use_bundle_executable()?;
+    #[cfg(target_os = "macos")]
+    let bundle_use = macos::update::register()?;
+    // Keep the registration even if Sparkle fails to load in this process.
+    #[cfg(target_os = "macos")]
+    let updater_use = bundle_use.clone();
     ensure!(
         cli.files.iter().filter(|p| p.as_os_str() == "-").count() <= 1,
         "stdin (-) can only be opened once"
@@ -117,7 +122,7 @@ fn main() -> Result<()> {
         ]);
         #[cfg(target_os = "macos")]
         {
-            macos::start_updater(cx);
+            macos::start_updater(cx, updater_use);
             cx.spawn(async move |cx| {
                 while native_quit.recv().await.is_ok() {
                     cx.update(session::quit);

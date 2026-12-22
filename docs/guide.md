@@ -45,7 +45,11 @@ Open more documents with **⌘O** (multiple selection supported), **File → Ope
 
 ## Check for updates on macOS
 
-In a Ditka release installed from GitHub, choose **Ditka → Check for Updates…** to check for the latest stable release. If an update is available, the dialog shows its version and opens the GitHub release page. Quit Ditka before replacing the app in Applications. The existing command-line symlink still works if you keep Ditka in the same location.
+Choose **Ditka → Check for Updates…**. When a new version is available, choose **Install Update**, then **Install and Relaunch**. Save any changes when Ditka asks before quitting.
+
+Quit other copies of Ditka first, including any opened from Terminal. You can keep multiple documents open in one copy. While an update check or installation is active, finish or dismiss it before launching another copy from Terminal.
+
+If you’re running **0.2.4 or earlier**, choose **Learn More…** to download the release from GitHub. Quit all copies of Ditka and replace the app in Applications. The command-line symlink keeps working if the location stays the same. Starting with 0.2.5, subsequent updates can be installed in the app.
 
 Ditka checks about once a day while it runs. To turn this off, deselect **Ditka → Automatically Check for Updates**. Manual checks are still available.
 

@@ -15,12 +15,11 @@ mkdir "$stage/archives"
 # upload sent to Apple's notary service is a different ZIP.
 cp "$zip" "$stage/archives/"
 base_url=https://github.com/nsillik/ditka/releases
+# Older clients cannot exclude other processes using the same bundle.
+first_guarded_version=0.2.5
 set -- --download-url-prefix "$base_url/download/$tag/" --link "$base_url/tag/$tag" \
-    --maximum-deltas 0 --informational-update-versions '' "$stage/archives"
+    --maximum-deltas 0 --informational-update-versions "<$first_guarded_version" "$stage/archives"
 
-# The CLI may have several processes using this bundle. Sparkle can replace it
-# after the first process exits, even while another has vetoed termination.
-# Publish download links until a managed installer can honor every veto.
 if [ -n "${DITKA_SPARKLE_PRIVATE_KEY:-}" ]; then
     printf '%s\n' "$DITKA_SPARKLE_PRIVATE_KEY" |
         "$stage/bin/generate_appcast" --ed-key-file - "$@"
@@ -29,6 +28,11 @@ else
 fi
 feed="$stage/archives/appcast.xml"
 xmllint --noout "$feed"
+cutoff="$(xmllint --xpath 'string(//*[local-name()="informationalUpdate"]/*[local-name()="belowVersion"])' "$feed")"
+if [ "$cutoff" != "$first_guarded_version" ]; then
+    printf 'Unexpected Sparkle update cutoff: %s\n' "$cutoff" >&2
+    exit 1
+fi
 # Sparkle emits a warning for a mismatched public key and can still write a
 # feed without an enclosure signature. Reject that feed before publishing.
 signature="$(xmllint --xpath 'string(//enclosure/@*[local-name()="edSignature"])' "$feed")"

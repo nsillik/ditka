@@ -13,6 +13,9 @@ use std::cell::{Cell, OnceCell};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
+use std::rc::Rc;
+
+pub mod update;
 
 pub fn use_bundle_executable() -> Result<()> {
     let executable = std::env::current_exe()?;
@@ -141,6 +144,7 @@ pub fn reply_to_quit(cx: &App, allow: bool) -> bool {
 }
 
 struct UpdaterMenu {
+    _delegate: Retained<update::UpdateDelegate>,
     _controller: Retained<AnyObject>,
     _preferences: Retained<UpdatePreferences>,
 }
@@ -178,7 +182,8 @@ impl UpdatePreferences {
     }
 }
 
-pub fn start_updater(cx: &mut App) {
+pub fn start_updater(cx: &mut App, usage: Option<Rc<update::BundleUse>>) {
+    let Some(usage) = usage else { return };
     let bundle = NSBundle::mainBundle();
     if bundle
         .objectForInfoDictionaryKey(&NSString::from_str("SUFeedURL"))
@@ -186,14 +191,14 @@ pub fn start_updater(cx: &mut App) {
     {
         return;
     }
-    match UpdaterMenu::install(&bundle) {
+    match UpdaterMenu::install(&bundle, usage) {
         Ok(updater) => cx.set_global(updater),
         Err(error) => eprintln!("ditka: cannot start Sparkle: {error:#}"),
     }
 }
 
 impl UpdaterMenu {
-    fn install(bundle: &NSBundle) -> Result<Self> {
+    fn install(bundle: &NSBundle, usage: Rc<update::BundleUse>) -> Result<Self> {
         let main = MainThreadMarker::new().expect("Sparkle must start on the main thread");
         let menu = NSApplication::sharedApplication(main)
             .mainMenu()
@@ -211,6 +216,7 @@ impl UpdaterMenu {
         let sparkle = NSBundle::bundleWithURL(&url).context("Sparkle.framework is missing")?;
         unsafe { sparkle.loadAndReturnError() }.map_err(|error| anyhow::anyhow!("{error}"))?;
 
+        let delegate = update::UpdateDelegate::new(main, usage);
         let controller_class = AnyClass::get(c"SPUStandardUpdaterController")
             .context("Sparkle did not register its updater controller")?;
         let controller: Retained<AnyObject> = unsafe {
@@ -218,7 +224,7 @@ impl UpdaterMenu {
             msg_send![
                 allocated,
                 initWithStartingUpdater: Bool::YES,
-                updaterDelegate: None::<&AnyObject>,
+                updaterDelegate: &*delegate,
                 userDriverDelegate: None::<&AnyObject>
             ]
         };
@@ -254,6 +260,7 @@ impl UpdaterMenu {
         menu.insertItem_atIndex(&NSMenuItem::separatorItem(main), 2);
         Ok(Self {
             _controller: controller,
+            _delegate: delegate,
             _preferences: preferences,
         })
     }
