@@ -21,6 +21,8 @@ pub struct Session {
 impl Global for Session {}
 
 pub fn register(window: &Window, view: WeakEntity<Ditka>, options: &Cli, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    crate::macos::document_opened();
     if !cx.has_global::<Session>() {
         cx.set_global(Session {
             windows: vec![],
@@ -171,7 +173,7 @@ pub fn finish_close(window: &mut Window, cx: &mut App) {
     } else {
         #[cfg(target_os = "macos")]
         if cx.global::<Session>().windows.is_empty() {
-            cx.quit();
+            crate::macos::quit_after_close(cx);
         }
     }
 }
@@ -208,9 +210,8 @@ fn continue_quit(cx: &mut App) {
     } else {
         cx.update_global::<Session, _>(|session, _| session.quitting = false);
         #[cfg(target_os = "macos")]
-        if crate::macos::reply_to_quit(cx, true) {
-            return;
-        }
+        crate::macos::quit_after_close(cx);
+        #[cfg(not(target_os = "macos"))]
         cx.quit();
     }
 }

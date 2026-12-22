@@ -35,6 +35,8 @@ pub fn use_bundle_executable() -> Result<()> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum QuitPhase {
     Idle,
+    Ready,
+    Revoked,
     Pending,
     ReplyScheduled,
 }
@@ -72,13 +74,41 @@ pub fn install_quit_handler() -> Result<Receiver<()>> {
     Ok(receiver)
 }
 
+pub fn document_opened() {
+    // GPUI schedules terminate: asynchronously. A file can open in between.
+    if QUIT_PHASE.get() == QuitPhase::Ready {
+        QUIT_PHASE.set(QuitPhase::Revoked);
+    }
+}
+
+pub fn quit_after_close(cx: &App) {
+    if !reply_to_quit(cx, true) {
+        QUIT_PHASE.set(QuitPhase::Ready);
+        cx.quit();
+    }
+}
+
 extern "C-unwind" fn should_terminate(
     _: &AnyObject,
     _: Sel,
     _: &NSApplication,
 ) -> NSApplicationTerminateReply {
-    if QUIT_PHASE.get() != QuitPhase::Idle {
-        return NSApplicationTerminateReply::TerminateLater;
+    termination_reply()
+}
+
+fn termination_reply() -> NSApplicationTerminateReply {
+    match QUIT_PHASE.get() {
+        // GPUI calls terminate: on the main dispatch queue. Returning Later
+        // here would wait for a reply queued behind that very call.
+        QuitPhase::Ready => return NSApplicationTerminateReply::TerminateNow,
+        QuitPhase::Revoked => {
+            QUIT_PHASE.set(QuitPhase::Idle);
+            return NSApplicationTerminateReply::TerminateCancel;
+        }
+        QuitPhase::Pending | QuitPhase::ReplyScheduled => {
+            return NSApplicationTerminateReply::TerminateLater;
+        }
+        QuitPhase::Idle => {}
     }
     let queued = QUIT_REQUESTS.with(|requests| {
         requests
@@ -95,7 +125,7 @@ extern "C-unwind" fn should_terminate(
 
 pub fn reply_to_quit(cx: &App, allow: bool) -> bool {
     match QUIT_PHASE.get() {
-        QuitPhase::Idle => return false,
+        QuitPhase::Idle | QuitPhase::Ready | QuitPhase::Revoked => return false,
         QuitPhase::ReplyScheduled => return true,
         QuitPhase::Pending => QUIT_PHASE.set(QuitPhase::ReplyScheduled),
     }
@@ -327,5 +357,26 @@ mod install_tests {
             Ok(())
         })
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod quit_tests {
+    use super::*;
+
+    #[test]
+    fn approved_quit_is_synchronous_until_another_document_opens() {
+        QUIT_PHASE.set(QuitPhase::Ready);
+        assert_eq!(
+            termination_reply(),
+            NSApplicationTerminateReply::TerminateNow
+        );
+        document_opened();
+        assert!(QUIT_PHASE.get() == QuitPhase::Revoked);
+        assert_eq!(
+            termination_reply(),
+            NSApplicationTerminateReply::TerminateCancel
+        );
+        assert!(QUIT_PHASE.get() == QuitPhase::Idle);
     }
 }
